@@ -32,6 +32,7 @@ from astrbot.api.star import Context, Star
 
 try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
     from .formatter import format_tweet_text, needs_confirmation
+    from .nsfw import NSFWBlocked, NSFWClient, NSFWError
     from .x_client import (
         CONFIRM_RE,
         DEFAULT_PROVIDERS,
@@ -46,6 +47,7 @@ try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
     )
 except ImportError:  # loaded as a loose module during development
     from formatter import format_tweet_text, needs_confirmation  # type: ignore
+    from nsfw import NSFWBlocked, NSFWClient, NSFWError  # type: ignore
     from x_client import (  # type: ignore
         CONFIRM_RE,
         DEFAULT_PROVIDERS,
@@ -96,6 +98,14 @@ def _clamp_int(value: Any, default: int, low: int, high: int) -> int:
     return max(low, min(high, number))
 
 
+def _clamp_float(value: Any, default: float, low: float, high: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = default
+    return max(low, min(high, number))
+
+
 def _normalise_providers(value: Any) -> list[str]:
     if isinstance(value, str):
         candidates = re.split(r"[\s,，]+", value)
@@ -135,6 +145,30 @@ def _parse_config(config: Any) -> dict[str, Any]:
         "timezone": str(
             _config_get(config, "timezone", "Asia/Shanghai") or ""
         ).strip(),
+        "nsfw_enabled": _as_bool(_config_get(config, "nsfw_enabled", False), False),
+        "nsfw_worker_url": str(
+            _config_get(config, "nsfw_worker_url", "") or ""
+        ).strip(),
+        "nsfw_worker_token": str(
+            _config_get(config, "nsfw_worker_token", "") or ""
+        ).strip(),
+        "nsfw_worker_proxy": str(
+            _config_get(config, "nsfw_worker_proxy", "") or ""
+        ).strip(),
+        "nsfw_model": str(_config_get(config, "nsfw_model", "") or "").strip(),
+        "nsfw_model_params": _config_get(config, "nsfw_model_params", ""),
+        "nsfw_threshold": _clamp_float(
+            _config_get(config, "nsfw_threshold", 0.8), 0.8, 0.0, 1.0
+        ),
+        "nsfw_timeout_seconds": _clamp_int(
+            _config_get(config, "nsfw_timeout_seconds", 15), 15, 3, 120
+        ),
+        "nsfw_fail_closed": _as_bool(
+            _config_get(config, "nsfw_fail_closed", True), True
+        ),
+        "nsfw_cache_ttl_seconds": _clamp_int(
+            _config_get(config, "nsfw_cache_ttl_seconds", 3600), 3600, 0, 86400
+        ),
         "max_response_bytes": _clamp_int(
             _config_get(config, "max_response_bytes", 2 * 1024 * 1024),
             2 * 1024 * 1024,
@@ -165,6 +199,7 @@ class XTweetPlugin(Star):
         self._raw_config = config if config is not None else {}
         self._cfg = _parse_config(self._raw_config)
         self._client: XClient | None = None
+        self._nsfw: NSFWClient | None = None
         self._pending: dict[str, _PendingImages] = {}
 
     # -- lifecycle ---------------------------------------------------------
@@ -172,6 +207,19 @@ class XTweetPlugin(Star):
     async def initialize(self) -> None:
         self._cfg = _parse_config(self._raw_config)
         await self._ensure_client()
+        nsfw = await self._ensure_nsfw()
+        if nsfw.enabled and nsfw.config_error:
+            logger.error("x_tweet NSFW config error: %s", nsfw.config_error)
+        elif nsfw.enabled:
+            logger.info(
+                "x_tweet NSFW check: worker=%s model=%s threshold=%s fail_closed=%s",
+                "configured",
+                nsfw.model,
+                nsfw.threshold,
+                nsfw.fail_closed,
+            )
+        else:
+            logger.info("x_tweet NSFW check: disabled")
         logger.info(
             "x_tweet initialized: providers=%s, proxy=%s, image_limit=%s",
             ",".join(self._cfg["providers"]),
@@ -183,8 +231,29 @@ class XTweetPlugin(Star):
         self._pending.clear()
         client = self._client
         self._client = None
+        nsfw = self._nsfw
+        self._nsfw = None
         if client is not None:
             await client.close()
+        if nsfw is not None:
+            await nsfw.close()
+
+    async def _ensure_nsfw(self) -> NSFWClient:
+        if self._nsfw is None:
+            self._nsfw = NSFWClient(
+                enabled=self._cfg["nsfw_enabled"],
+                worker_url=self._cfg["nsfw_worker_url"],
+                token=self._cfg["nsfw_worker_token"],
+                proxy=self._cfg["nsfw_worker_proxy"],
+                model=self._cfg["nsfw_model"],
+                model_params=self._cfg["nsfw_model_params"],
+                threshold=self._cfg["nsfw_threshold"],
+                timeout=self._cfg["nsfw_timeout_seconds"],
+                fail_closed=self._cfg["nsfw_fail_closed"],
+                cache_ttl=self._cfg["nsfw_cache_ttl_seconds"],
+            )
+        await self._nsfw.start()
+        return self._nsfw
 
     async def _ensure_client(self) -> XClient:
         if self._client is None:
@@ -296,6 +365,7 @@ class XTweetPlugin(Star):
         include_text: bool,
     ) -> Any:
         parts: list[Any] = []
+        caption = ""
         if include_text:
             caption = format_tweet_text(
                 tweet,
@@ -310,6 +380,29 @@ class XTweetPlugin(Star):
 
         client = await self._ensure_client()
         photos, errors = await client.download_photos(tweet.photos)
+
+        moderation_warning = ""
+        if photos:
+            try:
+                nsfw = await self._ensure_nsfw()
+                await nsfw.check_photos(photos, tweet_id=tweet.id)
+            except NSFWBlocked as exc:
+                logger.warning("x_tweet: image blocked by NSFW worker: %s", exc.reason)
+                return self._blocked_chain(
+                    event,
+                    caption,
+                    "🚫 图片未通过内容安全检查，已取消发送。",
+                )
+            except NSFWError as exc:
+                logger.warning("x_tweet: NSFW worker unavailable: %s", exc)
+                if self._cfg["nsfw_fail_closed"]:
+                    return self._blocked_chain(
+                        event,
+                        caption,
+                        "⚠️ 图片内容安全检查失败，已取消发送。",
+                    )
+                moderation_warning = "⚠️ 鉴黄服务不可用，本次图片未完成安全检查。"
+
         for photo in photos:
             component = self._image_component(event, photo)
             if component is not None:
@@ -322,9 +415,19 @@ class XTweetPlugin(Star):
                 parts.append(Plain(f"⚠️ {len(errors)} 张图片下载失败。"))
             else:
                 parts.append(Plain("❌ 图片下载失败，请检查插件代理设置。"))
+        if moderation_warning:
+            parts.append(Plain(moderation_warning))
 
         if not parts:
             parts.append(Plain("这条推文没有可发送的内容。"))
+        return event.chain_result(parts)
+
+    @staticmethod
+    def _blocked_chain(event: AstrMessageEvent, caption: str, message: str) -> Any:
+        parts: list[Any] = []
+        if caption:
+            parts.append(Plain(caption))
+        parts.append(Plain(message))
         return event.chain_result(parts)
 
     def _image_component(self, event: AstrMessageEvent, photo: Any) -> Any | None:

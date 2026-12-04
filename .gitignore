@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 *.zip
 x_tweet_live_*/
+.tmp-live/

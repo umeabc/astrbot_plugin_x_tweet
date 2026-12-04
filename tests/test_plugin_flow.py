@@ -82,6 +82,7 @@ sys.modules["astrbot.api.star"] = star_mod
 # ------------------------------------------------------------------------------
 
 from astrbot_plugin_x_tweet.main import XTweetPlugin  # noqa: E402
+from astrbot_plugin_x_tweet.nsfw import NSFWBlocked, NSFWError  # noqa: E402
 from astrbot_plugin_x_tweet.x_client import (  # noqa: E402
     DownloadedPhoto,
     Tweet,
@@ -146,6 +147,24 @@ class FakeEvent:
         self.temp_files.clear()
 
 
+class FakeNSFW:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.enabled = True
+        self.calls = 0
+
+    async def start(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def check_photos(self, _photos, tweet_id: str = "") -> None:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+
+
 class FakeClient:
     def __init__(self, tweet: Tweet | Exception) -> None:
         self.tweet = tweet
@@ -186,18 +205,24 @@ def make_tweet(photo_count: int = 1) -> Tweet:
     )
 
 
-def make_plugin(tweet: Tweet | Exception) -> tuple[XTweetPlugin, FakeClient]:
-    plugin = XTweetPlugin(
-        None,
-        {
-            "proxy": "",
-            "max_images_before_ask": 4,
-            "confirm_timeout_seconds": 120,
-            "providers": ["fxtwitter"],
-        },
-    )
+def make_plugin(
+    tweet: Tweet | Exception,
+    *,
+    nsfw: FakeNSFW | None = None,
+    config: dict[str, Any] | None = None,
+) -> tuple[XTweetPlugin, FakeClient]:
+    raw = {
+        "proxy": "",
+        "max_images_before_ask": 4,
+        "confirm_timeout_seconds": 120,
+        "providers": ["fxtwitter"],
+    }
+    if config:
+        raw.update(config)
+    plugin = XTweetPlugin(None, raw)
     client = FakeClient(tweet)
     plugin._client = client
+    plugin._nsfw = nsfw or FakeNSFW()
     return plugin, client
 
 
@@ -323,5 +348,73 @@ def test_zero_photo_tweet_sends_text_only() -> None:
         assert results[0].kind == "chain"
         assert len(results[0].payload) == 1
         assert isinstance(results[0].payload[0], Plain)
+    finally:
+        event.cleanup()
+
+
+def test_nsfw_blocked_small_tweet_sends_text_and_warning_only() -> None:
+    tweet = make_tweet(2)
+    nsfw = FakeNSFW(NSFWBlocked("explicit"))
+    plugin, _ = make_plugin(tweet, nsfw=nsfw)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        assert len(results) == 1
+        assert results[0].kind == "chain"
+        parts = results[0].payload
+        assert any(isinstance(part, Plain) and "未通过内容安全检查" in part.text for part in parts)
+        assert any(isinstance(part, Plain) and "北京路駅" in part.text for part in parts)
+        assert not any(isinstance(part, Image) for part in parts)
+        assert nsfw.calls == 1
+    finally:
+        event.cleanup()
+
+
+def test_nsfw_blocked_after_large_tweet_confirmation_sends_warning_only() -> None:
+    tweet = make_tweet(5)
+    nsfw = FakeNSFW(NSFWBlocked("explicit"))
+    plugin, _ = make_plugin(tweet, nsfw=nsfw)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        asyncio.run(collect(plugin.on_x_link(event)))
+        confirm = FakeEvent("是")
+        results = asyncio.run(collect(plugin.on_confirm(confirm)))
+        assert len(results) == 1
+        parts = results[0].payload
+        assert len(parts) == 1
+        assert isinstance(parts[0], Plain)
+        assert "未通过内容安全检查" in parts[0].text
+        assert nsfw.calls == 1
+    finally:
+        event.cleanup()
+        confirm.cleanup()
+
+
+def test_nsfw_error_fail_closed_blocks_images() -> None:
+    tweet = make_tweet(1)
+    nsfw = FakeNSFW(NSFWError("worker down"))
+    plugin, _ = make_plugin(tweet, nsfw=nsfw)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        assert any(isinstance(part, Plain) and "安全检查失败" in part.text for part in parts)
+        assert not any(isinstance(part, Image) for part in parts)
+    finally:
+        event.cleanup()
+
+
+def test_nsfw_error_fail_open_sends_images_with_warning() -> None:
+    tweet = make_tweet(1)
+    nsfw = FakeNSFW(NSFWError("worker down"))
+    plugin, _ = make_plugin(
+        tweet, nsfw=nsfw, config={"nsfw_fail_closed": False}
+    )
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        assert len([part for part in parts if isinstance(part, Image)]) == 1
+        assert any("未完成安全检查" in part.text for part in parts if isinstance(part, Plain))
     finally:
         event.cleanup()

@@ -49,6 +49,57 @@
     "default": "Asia/Shanghai",
     "description": "发布时间使用的 IANA 时区，例如 Asia/Shanghai；留空则使用运行环境本地时区。"
   },
+  "nsfw_enabled": {
+    "type": "bool",
+    "default": false,
+    "description": "是否启用外部鉴黄 worker。只有开启并填写 worker 地址与模型名后才会检测，默认关闭。"
+  },
+  "nsfw_worker_url": {
+    "type": "string",
+    "default": "",
+    "description": "外部鉴黄 worker 的完整地址，例如 http://127.0.0.1:9000/moderate。"
+  },
+  "nsfw_worker_token": {
+    "type": "string",
+    "default": "",
+    "secret": true,
+    "description": "可选。调用 worker 时使用的 Bearer Token；worker 未启用鉴权则留空。"
+  },
+  "nsfw_worker_proxy": {
+    "type": "string",
+    "default": "",
+    "description": "可选。访问 worker 的代理；worker 在本机时通常留空，避免误走 X 的代理。"
+  },
+  "nsfw_model": {
+    "type": "string",
+    "default": "",
+    "description": "传给 worker 的模型标识，例如 opennsfw。为空表示未配置，插件不会发起检测。"
+  },
+  "nsfw_model_params": {
+    "type": "string",
+    "default": "",
+    "description": "可选，JSON 对象字符串，原样传给 worker。例如 {\"providers\":[\"CPUExecutionProvider\"],\"jpeg_reencode\":true}。"
+  },
+  "nsfw_threshold": {
+    "type": "float",
+    "default": 0.8,
+    "description": "NSFW 判定阈值，0..1；worker 返回 score 大于等于该值时拦截。"
+  },
+  "nsfw_timeout_seconds": {
+    "type": "int",
+    "default": 15,
+    "description": "worker 请求超时（秒），范围 3..120。"
+  },
+  "nsfw_fail_closed": {
+    "type": "bool",
+    "default": true,
+    "description": "鉴黄服务不可用或返回异常时是否阻止图片发送；建议保持开启。关闭后会 fail-open 并在消息中提示未完成检查。"
+  },
+  "nsfw_cache_ttl_seconds": {
+    "type": "int",
+    "default": 3600,
+    "description": "图片鉴黄结果缓存时间（秒），0 表示不缓存。"
+  },
   "max_response_bytes": {
     "type": "int",
     "default": 2097152,

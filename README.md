@@ -9,6 +9,7 @@
 - 一条推文多张图时按顺序发送
 - 图片超过 N 张（默认 4 张）时先询问「是 / 否」
 - 插件内独立代理设置，不受 AstrBot 全局代理配置影响
+- 可选外置鉴黄 worker：配置 worker 地址和模型名后才启用
 - fxtwitter → vxtwitter → syndication 多解析源自动回退
 
 ## 效果
@@ -60,6 +61,16 @@ https://x.com/Iroha_14K/status/2002542796918698349
 | `include_stats` | `true` | 是否显示 🔁 转发、❤️ 喜欢、👁 浏览数据。 |
 | `include_time` | `true` | 是否显示推文发布时间。 |
 | `timezone` | `Asia/Shanghai` | 发布时间使用的 IANA 时区；留空则用运行环境本地时区。 |
+| `nsfw_enabled` | `false` | 是否启用外置鉴黄；默认关闭。 |
+| `nsfw_worker_url` | `""` | worker 完整地址，例如 `http://127.0.0.1:9000/moderate`。 |
+| `nsfw_worker_token` | `""` | worker 的 Bearer Token，可选。 |
+| `nsfw_worker_proxy` | `""` | 访问 worker 的代理，可选；本机 worker 通常留空。 |
+| `nsfw_model` | `""` | 传给 worker 的模型名，例如 `opennsfw`。 |
+| `nsfw_model_params` | `""` | JSON 对象字符串，原样传给 worker。 |
+| `nsfw_threshold` | `0.8` | score 达到该值即拦截，0–1。 |
+| `nsfw_timeout_seconds` | `15` | worker 超时，3–120 秒。 |
+| `nsfw_fail_closed` | `true` | worker 异常时是否阻止图片发送。 |
+| `nsfw_cache_ttl_seconds` | `3600` | 鉴黄结果缓存秒数，0 为不缓存。 |
 | `max_response_bytes` | `2097152` | JSON 响应体上限，高级设置。 |
 | `max_image_bytes` | `20971520` | 单张图片上限，高级设置。 |
 
@@ -84,6 +95,47 @@ https://x.com/Iroha_14K/status/2002542796918698349
 - 超过 `confirm_timeout_seconds` 未回复则失效，需要重新发链接。
 
 确认状态只保存在内存中，AstrBot 重启后会清空。
+
+## 可选：外置鉴黄
+
+插件本身不内置模型，也不下载模型；默认完全不检测。只有同时满足以下条件才会启用：
+
+- `nsfw_enabled: true`
+- `nsfw_worker_url` 填写完整地址
+- `nsfw_model` 填写 worker 支持的模型名
+
+启用后的流程：
+
+- 图片先下载，再逐张发送给 worker 检测，全部通过后才发送。
+- 超过 4 张图的确认流程不变：用户回复「是」后才下载并检测；任一图片未通过或 worker 异常，则不发图片。
+- 未通过时仍会保留正文/时间/互动数据，并追加提示：
+  - 未通过：`🚫 图片未通过内容安全检查，已取消发送。`
+  - 服务异常且 `nsfw_fail_closed: true`：`⚠️ 图片内容安全检查失败，已取消发送。`
+- `nsfw_fail_closed: false` 时，worker 异常会放行图片并追加“未完成安全检查”的提示；不建议用于严格场景。
+- 图片 SHA-256 结果会按 `nsfw_cache_ttl_seconds` 缓存，避免重复请求。
+
+worker 请求体：
+
+```json
+{
+  "image_base64": "....",
+  "mime_type": "image/jpeg",
+  "model": "opennsfw",
+  "parameters": {"providers": ["CPUExecutionProvider"]},
+  "threshold": 0.8,
+  "tweet_id": "2002542796918698349"
+}
+```
+
+worker 返回 `safe`、`score`、`labels` 等字段即可；`score >= threshold`、`safe: false` 或标签命中 `nsfw/explicit/porn/hentai/sexual/adult` 都会拦截。
+
+仓库内提供了一个基于 OpenNSFW ONNX 的轻量示例 worker：
+
+- [nsfw_worker/README.md](https://github.com/umeabc/astrbot_plugin_x_tweet/tree/main/nsfw_worker)
+- 启动后把 `nsfw_worker_url` 填成 `http://127.0.0.1:9000/moderate`
+- 图片会以 base64 发给 worker；建议部署在本机/内网，不要暴露到公网
+
+OpenNSFW 对写实图片更有效，二次元插画可能误判/漏判，请用自己的图片集校准阈值；自动鉴黄不构成法律意义上的内容安全保证。
 
 ## 代理与网络
 
