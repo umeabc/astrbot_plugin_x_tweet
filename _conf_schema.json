@@ -1,0 +1,62 @@
+{
+  "proxy": {
+    "type": "string",
+    "default": "",
+    "description": "插件独立使用的 HTTP/HTTPS 代理，例如 http://127.0.0.1:7890。留空则直连；AstrBot 全局代理配置不会影响本插件。"
+  },
+  "timeout_seconds": {
+    "type": "int",
+    "default": 15,
+    "description": "单次 HTTP 请求超时（秒），范围 3..120。"
+  },
+  "max_images_before_ask": {
+    "type": "int",
+    "default": 4,
+    "description": "图片数量超过该值时先询问是否全部发送，范围 1..20。设为 4 即“超过 4 张才询问”。"
+  },
+  "confirm_timeout_seconds": {
+    "type": "int",
+    "default": 120,
+    "description": "多图确认等待时间（秒），超时后需重新发送链接，范围 15..600。"
+  },
+  "providers": {
+    "type": "list",
+    "default": ["fxtwitter", "vxtwitter", "syndication"],
+    "description": "推文解析源，按顺序回退。可选：fxtwitter、vxtwitter、syndication。"
+  },
+  "include_quote": {
+    "type": "bool",
+    "default": true,
+    "description": "是否在正文后附带引用推文的作者与文字。"
+  },
+  "include_source_link": {
+    "type": "bool",
+    "default": false,
+    "description": "是否在消息末尾附带原推文链接。"
+  },
+  "include_stats": {
+    "type": "bool",
+    "default": true,
+    "description": "是否显示 🔁 转发、❤️ 喜欢、👁 浏览数据。"
+  },
+  "include_time": {
+    "type": "bool",
+    "default": true,
+    "description": "是否显示推文发布时间。"
+  },
+  "timezone": {
+    "type": "string",
+    "default": "Asia/Shanghai",
+    "description": "发布时间使用的 IANA 时区，例如 Asia/Shanghai；留空则使用运行环境本地时区。"
+  },
+  "max_response_bytes": {
+    "type": "int",
+    "default": 2097152,
+    "description": "推文 JSON 响应体上限（字节），默认 2 MiB；高级设置。"
+  },
+  "max_image_bytes": {
+    "type": "int",
+    "default": 20971520,
+    "description": "单张图片上限（字节），默认 20 MiB；超过则跳过该图；高级设置。"
+  }
+}

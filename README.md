@@ -1,0 +1,148 @@
+# X 推文解析（astrbot_plugin_x_tweet）
+
+发送 X/Twitter 链接，插件会读取推文作者、正文和图片并直接发到当前会话。
+
+支持：
+
+- 直接发送链接，或使用 `/x 链接`
+- 显示 `昵称 (@用户名)`、正文、发布时间和互动数据
+- 一条推文多张图时按顺序发送
+- 图片超过 N 张（默认 4 张）时先询问「是 / 否」
+- 插件内独立代理设置，不受 AstrBot 全局代理配置影响
+- fxtwitter → vxtwitter → syndication 多解析源自动回退
+
+## 效果
+
+输入：
+
+```text
+https://x.com/Iroha_14K/status/2002542796918698349
+```
+
+或：
+
+```text
+/x https://x.com/Iroha_14K/status/2002542796918698349
+```
+
+输出（发布时间和互动数据以实际推文为准）：
+
+```text
+黒見いろは＠おうち待機中 (@Iroha_14K)
+北京路駅
+🕒 2025-12-21 08:53
+🔁 8 ❤️ 18 👁 1.1K
+```
+
+随后发送推文中的图片。互动数字会按 `1.1K` / `1.2M` 形式缩写；解析源没有返回的项会省略。
+
+## 安装
+
+1. 将整个 `astrbot_plugin_x_tweet` 文件夹放到 AstrBot 的 `data/plugins/` 下。
+2. 在 AstrBot WebUI 的插件管理里重载插件，或重启 AstrBot。
+3. 打开插件配置，按需修改代理和图片阈值。
+
+也可以把本目录打成 zip 后在 AstrBot 插件页安装。
+
+依赖只有 `aiohttp`，AstrBot 本身已自带；`requirements.txt` 仍然保留，便于独立环境安装。
+
+## 配置
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `proxy` | `""` | 插件独立代理。默认直连；例如填 `http://127.0.0.1:7890`，也支持 `http://user:pass@host:port`。 |
+| `timeout_seconds` | `15` | 单次 HTTP 超时，3–120 秒。 |
+| `max_images_before_ask` | `4` | 超过该数量先询问；设为 4 即“超过 4 张才问”。 |
+| `confirm_timeout_seconds` | `120` | 等待「是 / 否」的秒数，15–600 秒。 |
+| `providers` | `["fxtwitter","vxtwitter","syndication"]` | 解析源顺序，失败自动回退。 |
+| `include_quote` | `true` | 是否附带引用推文的作者和文字。 |
+| `include_source_link` | `false` | 是否在末尾附带原推文链接。 |
+| `include_stats` | `true` | 是否显示 🔁 转发、❤️ 喜欢、👁 浏览数据。 |
+| `include_time` | `true` | 是否显示推文发布时间。 |
+| `timezone` | `Asia/Shanghai` | 发布时间使用的 IANA 时区；留空则用运行环境本地时区。 |
+| `max_response_bytes` | `2097152` | JSON 响应体上限，高级设置。 |
+| `max_image_bytes` | `20971520` | 单张图片上限，高级设置。 |
+
+> 插件默认直连。需要代理时填写实际地址，例如 `http://127.0.0.1:7890`。
+>
+> 如果 AstrBot 跑在 Docker 中，容器里的 `127.0.0.1` 不是宿主机，通常需要改成 `http://host.docker.internal:7890`（Windows/macOS）或宿主机局域网 IP。
+
+## 多图确认
+
+图片数量 `<= max_images_before_ask` 时直接全部发送。
+
+超过阈值时，先发送作者、正文和提示：
+
+```text
+🖼 这条推文有 5 张图片（超过 4 张）。
+是否全部发送？回复「是」发送全部，回复「否」不发送图片。
+```
+
+- 回复 `是 / 好 / 全部 / yes / y / ok`：发送全部图片。
+- 回复 `否 / 不 / 不要 / 不用 / no / n`：不发送图片。
+- 只有发起解析的同一发送者可以确认；群聊里其他人回复不会触发。
+- 超过 `confirm_timeout_seconds` 未回复则失效，需要重新发链接。
+
+确认状态只保存在内存中，AstrBot 重启后会清空。
+
+## 代理与网络
+
+插件使用自己的 `aiohttp.ClientSession(trust_env=False)`，因此：
+
+- 不会读取系统环境变量里的 `HTTP_PROXY` / `HTTPS_PROXY`；
+- 不会被 AstrBot 的全局网络设置覆盖；
+- 推文 JSON 和图片下载都走 `proxy`。
+
+解析源：
+
+- `fxtwitter`：`https://api.fxtwitter.com/status/<id>`
+- `vxtwitter`：`https://api.vxtwitter.com/status/<id>`
+- `syndication`：`https://cdn.syndication.twimg.com/tweet-result?id=<id>&token=a`
+
+这些是公开的第三方/官方嵌入接口，不是 X 私有 API。若某个源临时不可用，插件会按配置顺序尝试下一个。
+
+## 说明与边界
+
+- 只处理推文主贴的图片；引用推文只附带作者和文字，不下载引用推文的图片。
+- 视频/GIF 不下载，避免大文件和平台视频兼容问题；正文仍会正常显示。
+- 不同解析源返回的字段不完全一致：fxtwitter 通常有转发/喜欢/浏览，vxtwitter 可能没有浏览量，syndication 可能只有喜欢数；缺失项不会显示。
+- 受保护账号、已删除推文、被限制的内容会返回失败提示。
+- 图片会先通过插件代理下载，再以 AstrBot 图片组件发送；临时文件在事件结束后由 AstrBot 清理。
+- 只接受 `pbs.twimg.com` / `video.twimg.com` 的图片地址，避免把任意 URL 当作图片下载。
+- 链接中的用户名可以是任意值，实际解析以 status id 为准；`/i/status/...`、`/photo/1`、`?s=20` 等后缀都可以处理。
+
+## 开发与测试
+
+```bash
+# 单元测试（无需 AstrBot，测试纯解析/格式化逻辑）
+python -m pytest -q
+
+# 真实接口检查（需要代理时设置 X_PROXY）
+python tools/live_check.py "https://x.com/Iroha_14K/status/2002542796918698349"
+```
+
+`tools/live_check.py` 会读取 `X_PROXY` 环境变量；不设置则直连，打印解析结果并下载图片到临时目录。
+
+## 常见问题
+
+**发送后提示连接失败/超时**
+
+检查 `proxy` 是否可从 AstrBot 所在机器访问。先在 AstrBot 机器上执行：
+
+```bash
+curl -x http://127.0.0.1:7890 https://api.fxtwitter.com/status/20
+```
+
+能返回 JSON 才说明代理可用。
+
+**能看到文字但图片失败**
+
+图片走 `pbs.twimg.com`，有些代理只允许 API 域名。请确认代理支持该域名；失败时插件会提示“X 张图片下载失败”，不会影响正文。
+
+**超过 4 张图没有询问**
+
+检查 `max_images_before_ask` 是否被改大；只有主贴图片数量严格大于该值才会询问。
+
+**群里任何人发 X 链接都会触发**
+
+这是直接发送链接的预期行为。插件使用正则过滤器，不依赖 AstrBot 唤醒前缀；如果不想在群内自动响应，可在 AstrBot 的插件/会话配置中限制插件作用范围。

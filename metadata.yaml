@@ -1,0 +1,6 @@
+name: astrbot_plugin_x_tweet
+display_name: X 推文解析
+desc: 发送 X/Twitter 链接，自动获取作者、正文、发布时间、互动数据与图片；支持多图确认和插件内独立代理
+short_desc: X 链接直出正文、时间、互动与图片
+version: v1.0.2
+author: umeabc
