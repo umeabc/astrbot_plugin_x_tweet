@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Iterable
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 import aiohttp
 
@@ -32,8 +32,10 @@ LINK_RE = re.compile(
     r"(?:https?://)?"
     r"(?:(?:www|mobile|m)\.)?"
     r"(?:x|twitter|vxtwitter|fxtwitter|fixupx|fixvx)\.com/"
-    r"(?:[A-Za-z0-9_]{1,15}|i/web|i)/status/(\d{1,25})(?!\d)"
+    r"(?:[A-Za-z0-9_]{1,15}|i/web|i)/status/(?P<tweet_id>\d{1,25})(?!\d)"
+    r"(?:/(?P<lang>zh(?:-[A-Za-z]{2,4})?|cn|中文|%E4%B8%AD%E6%96%87))?"
 )
+QUERY_LANG_RE = re.compile(r"(?i)[?&]lang=(?P<lang>zh(?:-[A-Za-z]{2,4})?|cn|中文|%E4%B8%AD%E6%96%87)")
 
 _YES_WORDS = (
     r"是|是的|好|好的|可以|要|发|发吧|发送|发一下|发出来|全部|全都|全发|都发|"
@@ -100,6 +102,7 @@ class Tweet:
     author_name: str
     screen_name: str
     text: str
+    lang: str = ""
     photos: list[str] = field(default_factory=list)
     quote: Quote | None = None
     has_video: bool = False
@@ -121,7 +124,30 @@ def extract_tweet_id(text: str | None) -> str | None:
     if not text:
         return None
     match = LINK_RE.search(text)
-    return match.group(1) if match else None
+    return match.group("tweet_id") if match else None
+
+
+def normalize_translation_language(value: str | None) -> str | None:
+    """Accept the Chinese link suffixes and return the translation target."""
+    text = str(value or "").strip().lower()
+    if text in {"zh", "zh-cn", "zh-hans", "zh-sg", "zh-tw", "zh-hk", "zh-hant", "cn", "中文", "chinese"}:
+        return "zh-cn"
+    if text.startswith("zh-"):
+        return "zh-cn"
+    return None
+
+
+def extract_tweet_language(text: str | None) -> str | None:
+    """Return ``zh-cn`` when the link requests Chinese translation."""
+    if not text:
+        return None
+    match = LINK_RE.search(text)
+    if match and match.group("lang"):
+        return normalize_translation_language(unquote(match.group("lang")))
+    query = QUERY_LANG_RE.search(text)
+    if query:
+        return normalize_translation_language(unquote(query.group("lang")))
+    return None
 
 
 def canonical_tweet_url(tweet_id: str) -> str:
@@ -330,6 +356,7 @@ def parse_fxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
         author_name=_clean_text(author.get("name")),
         screen_name=_clean_text(author.get("screen_name")).lstrip("@"),
         text=text,
+        lang=_clean_text(raw.get("lang")).lower(),
         photos=_dedupe(photos),
         quote=_quote_from_fx(raw.get("quote")),
         has_video=has_video,
@@ -383,6 +410,7 @@ def parse_vxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
         author_name=_clean_text(data.get("user_name")),
         screen_name=_clean_text(data.get("user_screen_name")).lstrip("@"),
         text=text,
+        lang=_clean_text(data.get("lang")).lower(),
         photos=_dedupe(photos),
         quote=_quote_from_vx(data.get("qrt")),
         has_video=has_video,
@@ -423,6 +451,7 @@ def parse_syndication(data: dict[str, Any], requested_id: str) -> Tweet:
         author_name=_clean_text(user.get("name")),
         screen_name=_clean_text(user.get("screen_name")).lstrip("@"),
         text=text,
+        lang=_clean_text(data.get("lang")).lower(),
         photos=_dedupe(photos),
         has_video=bool(data.get("video")),
         created_at=_first_timestamp(data.get("created_at")),

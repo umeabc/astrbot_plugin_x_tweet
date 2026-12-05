@@ -49,6 +49,16 @@
     "default": "Asia/Shanghai",
     "description": "发布时间使用的 IANA 时区，例如 Asia/Shanghai；留空则使用运行环境本地时区。"
   },
+  "translate_model": {
+    "type": "string",
+    "default": "",
+    "description": "中文翻译使用的 AstrBot LLM 模型名；留空使用当前 Provider 的默认模型。"
+  },
+  "translate_timeout_seconds": {
+    "type": "int",
+    "default": 30,
+    "description": "翻译请求超时（秒），范围 5..120。"
+  },
   "nsfw_enabled": {
     "type": "bool",
     "default": false,

@@ -6,6 +6,7 @@
 
 - 直接发送链接，或使用 `/x 链接`
 - 显示 `昵称 (@用户名)`、正文、发布时间和互动数据
+- 链接后可加 `zh-cn`、`zh` 或 `中文`，用 AstrBot LLM 翻译正文
 - 一条推文多张图时按顺序发送
 - 图片超过 N 张（默认 4 张）时先询问「是 / 否」
 - 插件内独立代理设置，不受 AstrBot 全局代理配置影响
@@ -61,6 +62,8 @@ https://x.com/Iroha_14K/status/2002542796918698349
 | `include_stats` | `true` | 是否显示 🔁 转发、❤️ 喜欢、👁 浏览数据。 |
 | `include_time` | `true` | 是否显示推文发布时间。 |
 | `timezone` | `Asia/Shanghai` | 发布时间使用的 IANA 时区；留空则用运行环境本地时区。 |
+| `translate_model` | `""` | 中文翻译使用的 AstrBot LLM 模型名；留空用默认模型。 |
+| `translate_timeout_seconds` | `30` | 翻译请求超时，5–120 秒。 |
 | `nsfw_enabled` | `false` | 是否启用外置鉴黄；默认关闭。 |
 | `nsfw_worker_url` | `""` | worker 完整地址，例如 `http://127.0.0.1:9000/moderate`。 |
 | `nsfw_worker_token` | `""` | worker 的 Bearer Token，可选。 |
@@ -95,6 +98,39 @@ https://x.com/Iroha_14K/status/2002542796918698349
 - 超过 `confirm_timeout_seconds` 未回复则失效，需要重新发链接。
 
 确认状态只保存在内存中，AstrBot 重启后会清空。
+
+## 中文翻译
+
+参照 fxtwitter 在链接后加语言代码的方式，支持：
+
+```text
+https://x.com/user/status/123/zh-cn
+https://x.com/user/status/123/zh
+https://x.com/user/status/123/中文
+https://x.com/user/status/123?lang=zh-cn
+```
+
+输出示例：
+
+```text
+黒見いろは＠おうち待機中 (@Iroha_14K)
+📑 中文翻译（原文：日语）
+北京路站
+
+原文：
+北京路駅
+🕒 2025-12-21 08:53
+🔁 0 ❤️ 0 👁 57
+```
+
+翻译使用 AstrBot 当前会话的 LLM Provider，不需要额外 API Key：
+
+- `translate_model` 留空时使用当前 Provider 的默认模型。
+- 想固定模型时填写模型名，例如 `gpt-4o-mini`、`gemini-2.5-flash`（以你的 Provider 支持为准）。
+- 原文本身已经是中文时跳过翻译。
+- 翻译失败时仍发送原文，并追加“自动翻译失败”的提示。
+- 翻译只处理主贴正文，不翻译引用推文。
+- 每次带中文选项的请求都会调用一次 LLM，可能产生 token 消耗。
 
 ## 可选：外置鉴黄
 

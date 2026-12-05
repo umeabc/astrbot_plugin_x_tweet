@@ -16,6 +16,7 @@ from astrbot_plugin_x_tweet.x_client import (
     TweetNotFound,
     XFetchError,
     extract_tweet_id,
+    extract_tweet_language,
     parse_fxtwitter,
     parse_syndication,
     parse_vxtwitter,
@@ -31,6 +32,7 @@ def sample_tweet() -> Tweet:
         author_name="黒見いろは＠おうち待機中",
         screen_name="Iroha_14K",
         text="北京路駅",
+        lang="ja",
         photos=[
             "https://pbs.twimg.com/media/G8p2DZ3agAACsec.jpg?name=orig",
         ],
@@ -71,6 +73,24 @@ def test_extract_tweet_id_rejects_non_status_urls(text: str) -> None:
     assert extract_tweet_id(text) is None
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("https://x.com/u/status/123/zh-cn", "zh-cn"),
+        ("https://x.com/u/status/123/zh", "zh-cn"),
+        ("https://x.com/u/status/123/%E4%B8%AD%E6%96%87", "zh-cn"),
+        ("https://x.com/u/status/123?lang=zh-cn", "zh-cn"),
+        ("https://x.com/u/status/123?s=20&lang=zh-Hans", "zh-cn"),
+        ("https://x.com/u/status/123/photo/1", None),
+        ("https://x.com/u/status/123/en", None),
+        ("https://x.com/u/status/123", None),
+    ],
+)
+def test_extract_tweet_language(text: str, expected: str | None) -> None:
+    assert extract_tweet_language(text) == expected
+    assert extract_tweet_id(text) == "123"
+
+
 def test_sample_format_matches_expected_output() -> None:
     tweet = sample_tweet()
     assert format_author_line(tweet) == "黒見いろは＠おうち待機中 (@Iroha_14K)"
@@ -94,6 +114,27 @@ def test_stats_and_publish_time() -> None:
     )
     assert format_stats(tweet) == "🔁 8 ❤️ 18 👁 1.1K"
     assert format_publish_time(tweet.created_at) == "2025-12-21 08:53"
+
+
+def test_translation_layout() -> None:
+    tweet = sample_tweet()
+    formatted = format_tweet_text(
+        tweet,
+        translation="北京路站",
+    )
+    assert "📑 中文翻译（原文：日语）" in formatted
+    assert "北京路站" in formatted
+    assert "原文：\n北京路駅" in formatted
+
+
+def test_translation_warning_layout() -> None:
+    tweet = sample_tweet()
+    formatted = format_tweet_text(
+        tweet,
+        translation_warning="⚠️ 自动翻译失败，已显示原文。",
+    )
+    assert "北京路駅" in formatted
+    assert "自动翻译失败" in formatted
 
 
 def test_compact_counts() -> None:

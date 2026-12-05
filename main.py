@@ -33,6 +33,7 @@ from astrbot.api.star import Context, Star
 try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
     from .formatter import format_tweet_text, needs_confirmation
     from .nsfw import NSFWBlocked, NSFWClient, NSFWError
+    from .translator import LLMTranslator, TranslationError
     from .x_client import (
         CONFIRM_RE,
         DEFAULT_PROVIDERS,
@@ -43,11 +44,13 @@ try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
         XClient,
         XFetchError,
         extract_tweet_id,
+        extract_tweet_language,
         is_yes,
     )
 except ImportError:  # loaded as a loose module during development
     from formatter import format_tweet_text, needs_confirmation  # type: ignore
     from nsfw import NSFWBlocked, NSFWClient, NSFWError  # type: ignore
+    from translator import LLMTranslator, TranslationError  # type: ignore
     from x_client import (  # type: ignore
         CONFIRM_RE,
         DEFAULT_PROVIDERS,
@@ -58,9 +61,9 @@ except ImportError:  # loaded as a loose module during development
         XClient,
         XFetchError,
         extract_tweet_id,
+        extract_tweet_language,
         is_yes,
     )
-
 
 
 @dataclass(slots=True)
@@ -169,6 +172,12 @@ def _parse_config(config: Any) -> dict[str, Any]:
         "nsfw_cache_ttl_seconds": _clamp_int(
             _config_get(config, "nsfw_cache_ttl_seconds", 3600), 3600, 0, 86400
         ),
+        "translate_model": str(
+            _config_get(config, "translate_model", "") or ""
+        ).strip(),
+        "translate_timeout_seconds": _clamp_int(
+            _config_get(config, "translate_timeout_seconds", 30), 30, 5, 120
+        ),
         "max_response_bytes": _clamp_int(
             _config_get(config, "max_response_bytes", 2 * 1024 * 1024),
             2 * 1024 * 1024,
@@ -200,6 +209,7 @@ class XTweetPlugin(Star):
         self._cfg = _parse_config(self._raw_config)
         self._client: XClient | None = None
         self._nsfw: NSFWClient | None = None
+        self._translator: LLMTranslator | None = None
         self._pending: dict[str, _PendingImages] = {}
 
     # -- lifecycle ---------------------------------------------------------
@@ -255,6 +265,15 @@ class XTweetPlugin(Star):
         await self._nsfw.start()
         return self._nsfw
 
+    def _ensure_translator(self) -> LLMTranslator:
+        if self._translator is None:
+            self._translator = LLMTranslator(
+                self.context,
+                model=self._cfg["translate_model"],
+                timeout=self._cfg["translate_timeout_seconds"],
+            )
+        return self._translator
+
     async def _ensure_client(self) -> XClient:
         if self._client is None:
             self._client = XClient(
@@ -276,6 +295,7 @@ class XTweetPlugin(Star):
         tweet_id = extract_tweet_id(raw)
         if not tweet_id:
             return
+        requested_language = extract_tweet_language(raw)
 
         key = self._pending_key(event)
         self._pending.pop(key, None)
@@ -299,6 +319,26 @@ class XTweetPlugin(Star):
             self._stop(event)
             return
 
+        translation = None
+        translation_warning = ""
+        if (
+            requested_language
+            and tweet.text
+            and not str(tweet.lang or "").lower().startswith("zh")
+        ):
+            try:
+                translated = await self._ensure_translator().translate(
+                    event, tweet.text
+                )
+                if translated.strip() and translated.strip() != tweet.text.strip():
+                    translation = translated.strip()
+            except TranslationError as exc:
+                logger.warning("x_tweet: translation failed: %s", exc)
+                translation_warning = f"⚠️ {exc.user_message}"
+            except Exception:
+                logger.exception("x_tweet: unexpected translation failure")
+                translation_warning = "⚠️ 自动翻译失败，已显示原文。"
+
         threshold = self._cfg["max_images_before_ask"]
         if needs_confirmation(len(tweet.photos), threshold):
             self._pending[key] = _PendingImages(tweet, time.monotonic())
@@ -309,6 +349,8 @@ class XTweetPlugin(Star):
                 include_stats=self._cfg["include_stats"],
                 include_time=self._cfg["include_time"],
                 timezone_name=self._cfg["timezone"],
+                translation=translation,
+                translation_warning=translation_warning,
             )
             prompt = (
                 f"{caption}\n\n"
@@ -320,7 +362,13 @@ class XTweetPlugin(Star):
             return
 
         try:
-            result = await self._render(event, tweet, include_text=True)
+            result = await self._render(
+                event,
+                tweet,
+                include_text=True,
+                translation=translation,
+                translation_warning=translation_warning,
+            )
         except Exception:
             logger.exception("x_tweet: render failed for %s", tweet_id)
             result = event.plain_result("❌ 发送推文时发生异常，请查看 AstrBot 日志。")
@@ -363,6 +411,8 @@ class XTweetPlugin(Star):
         tweet: Tweet,
         *,
         include_text: bool,
+        translation: str | None = None,
+        translation_warning: str = "",
     ) -> Any:
         parts: list[Any] = []
         caption = ""
@@ -374,6 +424,8 @@ class XTweetPlugin(Star):
                 include_stats=self._cfg["include_stats"],
                 include_time=self._cfg["include_time"],
                 timezone_name=self._cfg["timezone"],
+                translation=translation,
+                translation_warning=translation_warning,
             )
             if caption:
                 parts.append(Plain(caption))

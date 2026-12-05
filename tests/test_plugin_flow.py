@@ -83,6 +83,7 @@ sys.modules["astrbot.api.star"] = star_mod
 
 from astrbot_plugin_x_tweet.main import XTweetPlugin  # noqa: E402
 from astrbot_plugin_x_tweet.nsfw import NSFWBlocked, NSFWError  # noqa: E402
+from astrbot_plugin_x_tweet.translator import TranslationError  # noqa: E402
 from astrbot_plugin_x_tweet.x_client import (  # noqa: E402
     DownloadedPhoto,
     Tweet,
@@ -147,6 +148,19 @@ class FakeEvent:
         self.temp_files.clear()
 
 
+class FakeTranslator:
+    def __init__(self, result: str = "北京路站", error: Exception | None = None) -> None:
+        self.result = result
+        self.error = error
+        self.calls = 0
+
+    async def translate(self, _event, _text: str) -> str:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
 class FakeNSFW:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
@@ -198,6 +212,7 @@ def make_tweet(photo_count: int = 1) -> Tweet:
         author_name="黒見いろは＠おうち待機中",
         screen_name="Iroha_14K",
         text="北京路駅",
+        lang="ja",
         photos=[
             f"https://pbs.twimg.com/media/{index}.jpg?name=orig"
             for index in range(photo_count)
@@ -209,6 +224,7 @@ def make_plugin(
     tweet: Tweet | Exception,
     *,
     nsfw: FakeNSFW | None = None,
+    translator: FakeTranslator | None = None,
     config: dict[str, Any] | None = None,
 ) -> tuple[XTweetPlugin, FakeClient]:
     raw = {
@@ -223,6 +239,7 @@ def make_plugin(
     client = FakeClient(tweet)
     plugin._client = client
     plugin._nsfw = nsfw or FakeNSFW()
+    plugin._translator = translator or FakeTranslator()
     return plugin, client
 
 
@@ -416,5 +433,52 @@ def test_nsfw_error_fail_open_sends_images_with_warning() -> None:
         parts = results[0].payload
         assert len([part for part in parts if isinstance(part, Image)]) == 1
         assert any("未完成安全检查" in part.text for part in parts if isinstance(part, Plain))
+    finally:
+        event.cleanup()
+
+
+def test_chinese_suffix_translates_body() -> None:
+    tweet = make_tweet(1)
+    translator = FakeTranslator("北京路站")
+    plugin, _ = make_plugin(tweet, translator=translator)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349/zh-cn")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        caption = next(part.text for part in parts if isinstance(part, Plain))
+        assert "📑 中文翻译（原文：日语）" in caption
+        assert "北京路站" in caption
+        assert "原文：\n北京路駅" in caption
+        assert translator.calls == 1
+    finally:
+        event.cleanup()
+
+
+def test_no_chinese_suffix_skips_translation() -> None:
+    tweet = make_tweet(1)
+    translator = FakeTranslator("北京路站")
+    plugin, _ = make_plugin(tweet, translator=translator)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        caption = next(part.text for part in results[0].payload if isinstance(part, Plain))
+        assert "中文翻译" not in caption
+        assert translator.calls == 0
+    finally:
+        event.cleanup()
+
+
+def test_translation_failure_keeps_original_with_warning() -> None:
+    tweet = make_tweet(1)
+    translator = FakeTranslator(error=TranslationError("down"))
+    plugin, _ = make_plugin(tweet, translator=translator)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349/%E4%B8%AD%E6%96%87")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        caption = next(part.text for part in parts if isinstance(part, Plain))
+        assert "北京路駅" in caption
+        assert "自动翻译失败" in caption
+        assert any(isinstance(part, Image) for part in parts)
     finally:
         event.cleanup()

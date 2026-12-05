@@ -18,6 +18,28 @@ def _one_line(value: str | None) -> str:
     return " ".join(str(value or "").split())
 
 
+_LANGUAGE_NAMES = {
+    "ja": "日语",
+    "en": "英语",
+    "ko": "韩语",
+    "zh": "中文",
+    "zh-cn": "中文",
+    "zh-tw": "中文",
+    "es": "西班牙语",
+    "fr": "法语",
+    "de": "德语",
+    "ru": "俄语",
+    "pt": "葡萄牙语",
+    "it": "意大利语",
+    "ar": "阿拉伯语",
+}
+
+
+def language_label(code: str | None) -> str:
+    text = str(code or "").strip().lower()
+    return _LANGUAGE_NAMES.get(text, text or "")
+
+
 def _resolve_timezone(name: str | None):
     text = (name or "").strip()
     if not text:
@@ -117,6 +139,8 @@ def format_tweet_text(
     include_stats: bool = True,
     include_time: bool = True,
     timezone_name: str = "Asia/Shanghai",
+    translation: str | None = None,
+    translation_warning: str = "",
 ) -> str:
     """Build the text part of the reply.
 
@@ -132,7 +156,17 @@ def format_tweet_text(
     if header:
         parts.append(header)
     if tweet.text:
-        parts.append(tweet.text.strip())
+        if translation:
+            source = language_label(tweet.lang)
+            header = f"📑 中文翻译（原文：{source}）" if source else "📑 中文翻译"
+            parts.append(header)
+            parts.append(translation.strip())
+            parts.append("原文：")
+            parts.append(tweet.text.strip())
+        else:
+            parts.append(tweet.text.strip())
+    if translation_warning:
+        parts.append(translation_warning)
 
     if include_quote and tweet.quote is not None:
         quote = tweet.quote
