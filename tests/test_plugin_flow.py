@@ -83,7 +83,7 @@ sys.modules["astrbot.api.star"] = star_mod
 
 from astrbot_plugin_x_tweet.main import XTweetPlugin  # noqa: E402
 from astrbot_plugin_x_tweet.nsfw import NSFWBlocked, NSFWError  # noqa: E402
-from astrbot_plugin_x_tweet.translator import TranslationError  # noqa: E402
+from astrbot_plugin_x_tweet.translator import TranslationError, TranslationResult  # noqa: E402
 from astrbot_plugin_x_tweet.x_client import (  # noqa: E402
     DownloadedPhoto,
     Tweet,
@@ -154,11 +154,11 @@ class FakeTranslator:
         self.error = error
         self.calls = 0
 
-    async def translate(self, _event, _text: str) -> str:
+    async def translate(self, _event, _text: str) -> TranslationResult:
         self.calls += 1
         if self.error is not None:
             raise self.error
-        return self.result
+        return TranslationResult(self.result)
 
 
 class FakeNSFW:
@@ -446,9 +446,9 @@ def test_chinese_suffix_translates_body() -> None:
         results = asyncio.run(collect(plugin.on_x_link(event)))
         parts = results[0].payload
         caption = next(part.text for part in parts if isinstance(part, Plain))
-        assert "📑 中文翻译（原文：日语）" in caption
+        assert "📑 中文翻译" in caption
         assert "北京路站" in caption
-        assert "原文：\n北京路駅" in caption
+        assert "北京路駅" not in caption
         assert translator.calls == 1
     finally:
         event.cleanup()

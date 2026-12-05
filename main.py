@@ -331,11 +331,12 @@ class XTweetPlugin(Star):
             and not str(tweet.lang or "").lower().startswith("zh")
         ):
             try:
-                translated = await self._ensure_translator().translate(
-                    event, tweet.text
-                )
-                if translated.strip() and translated.strip() != tweet.text.strip():
-                    translation = translated.strip()
+                result = await self._ensure_translator().translate(event, tweet.text)
+                text_value = result.text.strip()
+                if text_value and text_value != tweet.text.strip():
+                    translation = text_value
+                if result.warning:
+                    translation_warning = result.warning
             except TranslationError as exc:
                 logger.warning("x_tweet: translation failed: %s", exc)
                 translation_warning = f"⚠️ {exc.user_message}"

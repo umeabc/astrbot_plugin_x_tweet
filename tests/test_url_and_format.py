@@ -122,9 +122,9 @@ def test_translation_layout() -> None:
         tweet,
         translation="北京路站",
     )
-    assert "📑 中文翻译（原文：日语）" in formatted
+    assert "📑 中文翻译" in formatted
     assert "北京路站" in formatted
-    assert "原文：\n北京路駅" in formatted
+    assert "北京路駅" not in formatted
 
 
 def test_translation_warning_layout() -> None:
