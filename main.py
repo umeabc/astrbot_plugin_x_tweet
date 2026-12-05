@@ -172,6 +172,9 @@ def _parse_config(config: Any) -> dict[str, Any]:
         "nsfw_cache_ttl_seconds": _clamp_int(
             _config_get(config, "nsfw_cache_ttl_seconds", 3600), 3600, 0, 86400
         ),
+        "translate_provider_id": str(
+            _config_get(config, "translate_provider_id", "") or ""
+        ).strip(),
         "translate_model": str(
             _config_get(config, "translate_model", "") or ""
         ).strip(),
@@ -269,6 +272,7 @@ class XTweetPlugin(Star):
         if self._translator is None:
             self._translator = LLMTranslator(
                 self.context,
+                provider_id=self._cfg["translate_provider_id"],
                 model=self._cfg["translate_model"],
                 timeout=self._cfg["translate_timeout_seconds"],
             )

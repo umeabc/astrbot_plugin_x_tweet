@@ -49,6 +49,11 @@
     "default": "Asia/Shanghai",
     "description": "发布时间使用的 IANA 时区，例如 Asia/Shanghai；留空则使用运行环境本地时区。"
   },
+  "translate_provider_id": {
+    "type": "string",
+    "default": "",
+    "description": "中文翻译使用的 AstrBot 提供商 ID；留空使用当前会话默认 Provider。"
+  },
   "translate_model": {
     "type": "string",
     "default": "",

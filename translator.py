@@ -49,16 +49,28 @@ class LLMTranslator:
         self,
         context: Any,
         *,
+        provider_id: str = "",
         model: str = "",
         timeout: float = 30.0,
     ) -> None:
         self.context = context
+        self.provider_id = str(provider_id or "").strip()
         self.model = str(model or "").strip()
         self.timeout = max(5.0, float(timeout))
 
     async def _provider(self, event: Any):
         if self.context is None:
             raise TranslationError("AstrBot context is unavailable")
+        if self.provider_id:
+            lookup = getattr(self.context, "get_provider_by_id", None)
+            if not callable(lookup):
+                raise TranslationError("this AstrBot version cannot select a provider by id")
+            provider = lookup(self.provider_id)
+            if provider is None:
+                raise TranslationError(f"LLM provider not found: {self.provider_id}")
+            if not callable(getattr(provider, "text_chat", None)):
+                raise TranslationError(f"provider {self.provider_id} is not a chat provider")
+            return provider
         umo = str(getattr(event, "unified_msg_origin", "") or "")
         getter = getattr(self.context, "get_using_provider_async", None)
         try:

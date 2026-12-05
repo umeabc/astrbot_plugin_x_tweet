@@ -28,11 +28,15 @@ class _Provider:
 
 
 class _Context:
-    def __init__(self, provider: _Provider | None) -> None:
+    def __init__(self, provider: _Provider | None, selected: _Provider | None = None) -> None:
         self.provider = provider
+        self.selected = selected
 
     async def get_using_provider_async(self, _umo: str):
         return self.provider
+
+    def get_provider_by_id(self, provider_id: str):
+        return self.selected if provider_id == "selected" else None
 
 
 class _Event:
@@ -53,6 +57,21 @@ def test_translation_passes_selected_model() -> None:
     translator = LLMTranslator(_Context(provider), model="custom-model")
     asyncio.run(translator.translate(_Event(), "北京路駅"))
     assert provider.calls[0]["model"] == "custom-model"
+
+
+def test_translation_can_select_provider() -> None:
+    default = _Provider()
+    selected = _Provider()
+    translator = LLMTranslator(_Context(default, selected), provider_id="selected")
+    asyncio.run(translator.translate(_Event(), "北京路駅"))
+    assert selected.calls
+    assert default.calls == []
+
+
+def test_unknown_provider_raises() -> None:
+    translator = LLMTranslator(_Context(_Provider()), provider_id="missing")
+    with pytest.raises(TranslationError):
+        asyncio.run(translator.translate(_Event(), "北京路駅"))
 
 
 def test_missing_provider_raises() -> None:

@@ -62,7 +62,8 @@ https://x.com/Iroha_14K/status/2002542796918698349
 | `include_stats` | `true` | 是否显示 🔁 转发、❤️ 喜欢、👁 浏览数据。 |
 | `include_time` | `true` | 是否显示推文发布时间。 |
 | `timezone` | `Asia/Shanghai` | 发布时间使用的 IANA 时区；留空则用运行环境本地时区。 |
-| `translate_model` | `""` | 中文翻译使用的 AstrBot LLM 模型名；留空用默认模型。 |
+| `translate_provider_id` | `""` | 中文翻译使用的 AstrBot Provider ID；留空用当前会话默认 Provider。 |
+| `translate_model` | `""` | 中文翻译使用的模型名；留空用所选 Provider 的默认模型。 |
 | `translate_timeout_seconds` | `30` | 翻译请求超时，5–120 秒。 |
 | `nsfw_enabled` | `false` | 是否启用外置鉴黄；默认关闭。 |
 | `nsfw_worker_url` | `""` | worker 完整地址，例如 `http://127.0.0.1:9000/moderate`。 |
@@ -123,10 +124,13 @@ https://x.com/user/status/123?lang=zh-cn
 🔁 0 ❤️ 0 👁 57
 ```
 
-翻译使用 AstrBot 当前会话的 LLM Provider，不需要额外 API Key：
+翻译使用 AstrBot 的 LLM Provider，不需要额外 API Key：
 
-- `translate_model` 留空时使用当前 Provider 的默认模型。
+- `translate_provider_id` 留空：使用当前会话的默认 Provider。
+- 填写 Provider ID：固定使用该 Provider；ID 可在 AstrBot 的模型提供商配置中查看。
+- `translate_model` 留空：使用所选 Provider 的默认模型。
 - 想固定模型时填写模型名，例如 `gpt-4o-mini`、`gemini-2.5-flash`（以你的 Provider 支持为准）。
+- Provider 或模型不可用时，仍发送原文并提示翻译失败。
 - 原文本身已经是中文时跳过翻译。
 - 翻译失败时仍发送原文，并追加“自动翻译失败”的提示。
 - 翻译只处理主贴正文，不翻译引用推文。
