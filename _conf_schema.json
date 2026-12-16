@@ -64,6 +64,36 @@
     "default": 30,
     "description": "翻译请求超时（秒），范围 5..120。"
   },
+  "gif_max_width": {
+    "type": "int",
+    "default": 640,
+    "description": "GIF 最大宽度（像素），范围 160..1280；越大文件越大。"
+  },
+  "gif_fps": {
+    "type": "int",
+    "default": 15,
+    "description": "GIF 帧率，范围 5..30。"
+  },
+  "gif_max_seconds": {
+    "type": "int",
+    "default": 10,
+    "description": "GIF 最多截取秒数，范围 1..30。"
+  },
+  "gif_max_bytes": {
+    "type": "int",
+    "default": 31457280,
+    "description": "GIF 源视频下载上限（字节），默认 30 MiB。"
+  },
+  "gif_ffmpeg_path": {
+    "type": "string",
+    "default": "",
+    "description": "ffmpeg 可执行文件路径；留空则查找 PATH 或 imageio-ffmpeg 自带的 ffmpeg。"
+  },
+  "gif_fallback_video": {
+    "type": "bool",
+    "default": true,
+    "description": "GIF 转换失败时是否改为发送 MP4 视频；关闭则跳过该 GIF。"
+  },
   "nsfw_enabled": {
     "type": "bool",
     "default": false,

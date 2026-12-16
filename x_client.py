@@ -68,6 +68,11 @@ _IMAGE_HEADERS = {
     "Accept": "image/jpeg,image/png,image/webp,image/gif,image/*;q=0.8",
     "Referer": "https://x.com/",
 }
+_VIDEO_HEADERS = {
+    "User-Agent": _API_HEADERS["User-Agent"],
+    "Accept": "video/mp4,video/webm,*/*;q=0.8",
+    "Referer": "https://x.com/",
+}
 
 
 class XFetchError(Exception):
@@ -96,6 +101,18 @@ class Quote:
 
 
 @dataclass(slots=True)
+class AnimatedMedia:
+    """A GIF or video clip exposed by X as an MP4 URL."""
+
+    url: str
+    kind: str = "gif"
+    thumbnail_url: str = ""
+    width: int | None = None
+    height: int | None = None
+    duration: float | None = None
+
+
+@dataclass(slots=True)
 class Tweet:
     id: str
     url: str
@@ -104,6 +121,7 @@ class Tweet:
     text: str
     lang: str = ""
     photos: list[str] = field(default_factory=list)
+    gifs: list[AnimatedMedia] = field(default_factory=list)
     quote: Quote | None = None
     has_video: bool = False
     created_at: int | None = None
@@ -116,6 +134,13 @@ class Tweet:
 class DownloadedPhoto:
     data: bytes
     extension: str = ".jpg"
+    source_url: str = ""
+
+
+@dataclass(slots=True)
+class DownloadedClip:
+    data: bytes
+    extension: str = ".mp4"
     source_url: str = ""
 
 
@@ -285,6 +310,77 @@ def _dedupe(values: Iterable[str]) -> list[str]:
     return result
 
 
+def _normalise_clip_url(url: Any) -> str | None:
+    if not isinstance(url, str):
+        return None
+    value = url.strip()
+    if value.startswith("//"):
+        value = "https:" + value
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or parsed.hostname != "video.twimg.com":
+        return None
+    return urlunparse(
+        (
+            "https",
+            parsed.netloc,
+            parsed.path,
+            parsed.params,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
+
+
+def _to_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+def _animated_from_item(
+    item: Any, *, kind: str = "gif", url_key: str = "url"
+) -> AnimatedMedia | None:
+    if not isinstance(item, dict):
+        return None
+    raw_url = item.get(url_key)
+    if not raw_url:
+        variants = item.get("variants") or item.get("formats") or []
+        if isinstance(variants, list):
+            for variant in variants:
+                if isinstance(variant, dict):
+                    raw_url = variant.get("url") or variant.get("src")
+                    if raw_url:
+                        break
+    url = _normalise_clip_url(raw_url)
+    if not url:
+        return None
+    thumbnail = _normalise_photo_url(
+        item.get("thumbnail_url") or item.get("poster") or item.get("thumb")
+    )
+    return AnimatedMedia(
+        url=url,
+        kind=kind,
+        thumbnail_url=thumbnail or "",
+        width=_to_int(item.get("width")),
+        height=_to_int(item.get("height")),
+        duration=_to_float(item.get("duration") or item.get("durationMs")),
+    )
+
+
+def _dedupe_animated(values: Iterable[AnimatedMedia]) -> list[AnimatedMedia]:
+    seen: set[str] = set()
+    result: list[AnimatedMedia] = []
+    for value in values:
+        if value.url and value.url not in seen:
+            seen.add(value.url)
+            result.append(value)
+    return result
+
+
 def _quote_from_fx(raw: Any) -> Quote | None:
     if not isinstance(raw, dict):
         return None
@@ -326,9 +422,15 @@ def parse_fxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
     items = media.get("all")
     if not isinstance(items, list) or not items:
         photos_field = media.get("photos")
-        items = photos_field if isinstance(photos_field, list) else []
+        videos_field = media.get("videos")
+        items = []
+        if isinstance(photos_field, list):
+            items.extend(photos_field)
+        if isinstance(videos_field, list):
+            items.extend(videos_field)
 
     photos: list[str] = []
+    gifs: list[AnimatedMedia] = []
     has_video = bool(media.get("videos"))
     for item in items:
         if not isinstance(item, dict):
@@ -336,6 +438,10 @@ def parse_fxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
         kind = str(item.get("type") or "photo").lower()
         if kind not in ("photo", "image"):
             has_video = True
+            if kind == "gif":
+                gif = _animated_from_item(item, kind="gif")
+                if gif is not None:
+                    gifs.append(gif)
             continue
         url = _normalise_photo_url(item.get("url") or item.get("thumbnail_url"))
         if url:
@@ -346,7 +452,7 @@ def parse_fxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
     if not text_source and isinstance(raw_text, dict):
         text_source = raw_text.get("text")
     text = _clean_text(text_source)
-    if photos:
+    if photos or gifs:
         text = _strip_trailing_media_link(text)
 
     tweet_id = str(raw.get("id") or requested_id)
@@ -358,6 +464,7 @@ def parse_fxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
         text=text,
         lang=_clean_text(raw.get("lang")).lower(),
         photos=_dedupe(photos),
+        gifs=_dedupe_animated(gifs),
         quote=_quote_from_fx(raw.get("quote")),
         has_video=has_video,
         created_at=_first_timestamp(raw.get("created_timestamp"), raw.get("created_at")),
@@ -381,6 +488,7 @@ def parse_vxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
     if not isinstance(items, list):
         items = []
     photos: list[str] = []
+    gifs: list[AnimatedMedia] = []
     has_video = False
     for item in items:
         if not isinstance(item, dict):
@@ -388,6 +496,10 @@ def parse_vxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
         kind = str(item.get("type") or "image").lower()
         if kind not in ("image", "photo"):
             has_video = True
+            if kind == "gif":
+                gif = _animated_from_item(item, kind="gif")
+                if gif is not None:
+                    gifs.append(gif)
             continue
         url = _normalise_photo_url(item.get("url") or item.get("thumbnail_url"))
         if url:
@@ -400,7 +512,7 @@ def parse_vxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
                 photos.append(normalised)
 
     text = _clean_text(data.get("text"))
-    if photos:
+    if photos or gifs:
         text = _strip_trailing_media_link(text)
 
     tweet_id = str(data.get("tweetID") or requested_id)
@@ -412,6 +524,7 @@ def parse_vxtwitter(data: dict[str, Any], requested_id: str) -> Tweet:
         text=text,
         lang=_clean_text(data.get("lang")).lower(),
         photos=_dedupe(photos),
+        gifs=_dedupe_animated(gifs),
         quote=_quote_from_vx(data.get("qrt")),
         has_video=has_video,
         created_at=_first_timestamp(data.get("date_epoch"), data.get("date")),
@@ -441,7 +554,14 @@ def parse_syndication(data: dict[str, Any], requested_id: str) -> Tweet:
                 photos.append(url)
 
     text = _clean_text(data.get("text"))
-    if photos:
+    gifs: list[AnimatedMedia] = []
+    video = data.get("video")
+    has_video = isinstance(video, dict)
+    if isinstance(video, dict) and "gif" in str(video.get("contentType", "")).lower():
+        gif = _animated_from_item(video, kind="gif")
+        if gif is not None:
+            gifs.append(gif)
+    if photos or gifs:
         text = _strip_trailing_media_link(text)
 
     tweet_id = str(data.get("id_str") or requested_id)
@@ -453,7 +573,8 @@ def parse_syndication(data: dict[str, Any], requested_id: str) -> Tweet:
         text=text,
         lang=_clean_text(data.get("lang")).lower(),
         photos=_dedupe(photos),
-        has_video=bool(data.get("video")),
+        gifs=_dedupe_animated(gifs),
+        has_video=has_video,
         created_at=_first_timestamp(data.get("created_at")),
         retweets=_first_int(data.get("retweet_count")),
         likes=_first_int(data.get("favorite_count")),
@@ -491,6 +612,7 @@ class XClient:
         providers: Iterable[str] | None = None,
         max_response_bytes: int = 2 * 1024 * 1024,
         max_image_bytes: int = 20 * 1024 * 1024,
+        max_clip_bytes: int = 30 * 1024 * 1024,
     ) -> None:
         self.proxy = proxy.strip() or None
         self.timeout = max(3.0, float(timeout))
@@ -500,6 +622,7 @@ class XClient:
         )
         self.max_response_bytes = max(64 * 1024, int(max_response_bytes))
         self.max_image_bytes = max(256 * 1024, int(max_image_bytes))
+        self.max_clip_bytes = max(1024 * 1024, int(max_clip_bytes))
         self._session: aiohttp.ClientSession | None = None
 
     async def start(self) -> None:
@@ -691,6 +814,74 @@ class XClient:
                 errors.append(f"{url}: {result}")
                 LOGGER.warning("x_tweet: image download failed: %s", result)
         return photos, errors
+
+    async def download_clip(self, url: str) -> DownloadedClip:
+        normalised = _normalise_clip_url(url)
+        if not normalised:
+            raise XFetchError("unsupported clip URL")
+        session = await self._ensure_session()
+        try:
+            async with session.get(
+                normalised,
+                proxy=self.proxy,
+                headers=_VIDEO_HEADERS,
+                allow_redirects=True,
+            ) as response:
+                if response.status != 200:
+                    raise XFetchError(f"clip HTTP {response.status}")
+                content_type = (
+                    response.headers.get("Content-Type", "")
+                    .split(";", 1)[0]
+                    .strip()
+                    .lower()
+                )
+                data = await _read_limited(response, self.max_clip_bytes)
+                if content_type and not (
+                    content_type.startswith("video/")
+                    or content_type == "application/octet-stream"
+                ):
+                    raise XFetchError(f"not a video clip: {content_type}")
+                if data.lstrip().startswith(b"<"):
+                    raise XFetchError("clip endpoint returned HTML")
+        except asyncio.TimeoutError as exc:
+            raise XFetchError("clip request timed out") from exc
+        except aiohttp.ClientError as exc:
+            raise XFetchError(f"clip network error: {type(exc).__name__}") from exc
+        if len(data) > self.max_clip_bytes:
+            raise XFetchError("clip too large")
+        if not data:
+            raise XFetchError("empty clip")
+        extension = ".webm" if content_type == "video/webm" else ".mp4"
+        return DownloadedClip(data=data, extension=extension, source_url=normalised)
+
+    async def download_clips(
+        self, urls: Iterable[str]
+    ) -> tuple[list[DownloadedClip], list[str]]:
+        """Download GIF/video clips concurrently, preserving input order."""
+        url_list = list(urls)
+        if not url_list:
+            return [], []
+        semaphore = asyncio.Semaphore(2)
+
+        async def one(url: str) -> DownloadedClip:
+            async with semaphore:
+                return await self.download_clip(url)
+
+        results = await asyncio.gather(
+            *(one(url) for url in url_list),
+            return_exceptions=True,
+        )
+        clips: list[DownloadedClip] = []
+        errors: list[str] = []
+        for url, result in zip(url_list, results):
+            if isinstance(result, DownloadedClip):
+                clips.append(result)
+            elif isinstance(result, asyncio.CancelledError):
+                raise result
+            elif isinstance(result, BaseException):
+                errors.append(f"{url}: {result}")
+                LOGGER.warning("x_tweet: clip download failed: %s", result)
+        return clips, errors
 
 
 def _image_extension(content_type: str, data: bytes) -> str:

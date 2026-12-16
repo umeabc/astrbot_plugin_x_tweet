@@ -27,11 +27,12 @@ except ImportError:  # pragma: no cover - compatibility path
     AstrBotConfig = dict  # type: ignore[assignment,misc]
 
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.message_components import Image, Plain
+from astrbot.api.message_components import Image, Plain, Video
 from astrbot.api.star import Context, Star
 
 try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
     from .formatter import format_tweet_text, needs_confirmation
+    from .gif import GifConversionError, convert_to_gif
     from .nsfw import NSFWBlocked, NSFWClient, NSFWError
     from .translator import LLMTranslator, TranslationError
     from .x_client import (
@@ -39,6 +40,7 @@ try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
         DEFAULT_PROVIDERS,
         LINK_RE,
         SUPPORTED_PROVIDERS,
+        DownloadedPhoto,
         Tweet,
         TweetNotFound,
         XClient,
@@ -49,6 +51,7 @@ try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
     )
 except ImportError:  # loaded as a loose module during development
     from formatter import format_tweet_text, needs_confirmation  # type: ignore
+    from gif import GifConversionError, convert_to_gif  # type: ignore
     from nsfw import NSFWBlocked, NSFWClient, NSFWError  # type: ignore
     from translator import LLMTranslator, TranslationError  # type: ignore
     from x_client import (  # type: ignore
@@ -56,6 +59,7 @@ except ImportError:  # loaded as a loose module during development
         DEFAULT_PROVIDERS,
         LINK_RE,
         SUPPORTED_PROVIDERS,
+        DownloadedPhoto,
         Tweet,
         TweetNotFound,
         XClient,
@@ -181,6 +185,25 @@ def _parse_config(config: Any) -> dict[str, Any]:
         "translate_timeout_seconds": _clamp_int(
             _config_get(config, "translate_timeout_seconds", 30), 30, 5, 120
         ),
+        "gif_max_width": _clamp_int(
+            _config_get(config, "gif_max_width", 640), 640, 160, 1280
+        ),
+        "gif_fps": _clamp_int(_config_get(config, "gif_fps", 15), 15, 5, 30),
+        "gif_max_seconds": _clamp_int(
+            _config_get(config, "gif_max_seconds", 10), 10, 1, 30
+        ),
+        "gif_max_bytes": _clamp_int(
+            _config_get(config, "gif_max_bytes", 30 * 1024 * 1024),
+            30 * 1024 * 1024,
+            1 * 1024 * 1024,
+            100 * 1024 * 1024,
+        ),
+        "gif_ffmpeg_path": str(
+            _config_get(config, "gif_ffmpeg_path", "") or ""
+        ).strip(),
+        "gif_fallback_video": _as_bool(
+            _config_get(config, "gif_fallback_video", True), True
+        ),
         "max_response_bytes": _clamp_int(
             _config_get(config, "max_response_bytes", 2 * 1024 * 1024),
             2 * 1024 * 1024,
@@ -286,6 +309,7 @@ class XTweetPlugin(Star):
                 providers=self._cfg["providers"],
                 max_response_bytes=self._cfg["max_response_bytes"],
                 max_image_bytes=self._cfg["max_image_bytes"],
+                max_clip_bytes=self._cfg["gif_max_bytes"],
             )
         await self._client.start()
         return self._client
@@ -437,12 +461,50 @@ class XTweetPlugin(Star):
 
         client = await self._ensure_client()
         photos, errors = await client.download_photos(tweet.photos)
+        clips, clip_errors = await client.download_clips(
+            [gif.url for gif in tweet.gifs]
+        )
+        errors.extend(clip_errors)
+        clip_info = {gif.url: gif for gif in tweet.gifs}
+
+        gif_outputs: list[tuple[str, bytes]] = []
+        video_clips: list[Any] = []
+        gif_warning = ""
+        for clip in clips:
+            try:
+                gif_path = await self._convert_clip(event, clip)
+                with open(gif_path, "rb") as handle:
+                    gif_outputs.append((gif_path, handle.read()))
+            except GifConversionError as exc:
+                logger.warning("x_tweet: GIF conversion failed: %s", exc)
+                if self._cfg["gif_fallback_video"]:
+                    video_clips.append(clip)
+                    gif_warning = "⚠️ GIF 转换失败，已改为发送视频。"
+                else:
+                    errors.append(f"{clip.source_url}: {exc}")
+
+        moderation_items = list(photos)
+        for _, gif_bytes in gif_outputs:
+            moderation_items.append(
+                DownloadedPhoto(data=gif_bytes, extension=".gif")
+            )
+        if self._cfg["nsfw_enabled"] and video_clips:
+            for clip in video_clips:
+                info = clip_info.get(clip.source_url)
+                if info and info.thumbnail_url:
+                    try:
+                        thumbnail = await client.download_photo(info.thumbnail_url)
+                        moderation_items.append(thumbnail)
+                    except Exception as exc:
+                        logger.warning(
+                            "x_tweet: GIF fallback thumbnail check failed: %s", exc
+                        )
 
         moderation_warning = ""
-        if photos:
+        if moderation_items:
             try:
                 nsfw = await self._ensure_nsfw()
-                await nsfw.check_photos(photos, tweet_id=tweet.id)
+                await nsfw.check_photos(moderation_items, tweet_id=tweet.id)
             except NSFWBlocked as exc:
                 logger.warning("x_tweet: image blocked by NSFW worker: %s", exc.reason)
                 return self._blocked_chain(
@@ -467,11 +529,28 @@ class XTweetPlugin(Star):
             else:
                 errors.append(photo.source_url or "image")
 
+        for gif_path, gif_bytes in gif_outputs:
+            component = self._gif_component(event, gif_path, gif_bytes)
+            if component is not None:
+                parts.append(component)
+            else:
+                errors.append("GIF")
+
+        for clip in video_clips:
+            component = self._video_component(event, clip.data)
+            if component is not None:
+                parts.append(component)
+            else:
+                errors.append(clip.source_url or "video")
+
+        has_media = bool(photos or gif_outputs or video_clips)
         if errors:
-            if photos:
-                parts.append(Plain(f"⚠️ {len(errors)} 张图片下载失败。"))
+            if has_media:
+                parts.append(Plain(f"⚠️ {len(errors)} 个媒体下载失败。"))
             else:
                 parts.append(Plain("❌ 图片下载失败，请检查插件代理设置。"))
+        if gif_warning:
+            parts.append(Plain(gif_warning))
         if moderation_warning:
             parts.append(Plain(moderation_warning))
 
@@ -486,6 +565,91 @@ class XTweetPlugin(Star):
             parts.append(Plain(caption))
         parts.append(Plain(message))
         return event.chain_result(parts)
+
+    async def _convert_clip(self, event: AstrMessageEvent, clip: Any) -> str:
+        source_path = self._write_temp(event, clip.data, clip.extension)
+        fd, gif_path = tempfile.mkstemp(prefix="astrbot_x_tweet_gif_", suffix=".gif")
+        os.close(fd)
+        try:
+            await convert_to_gif(
+                source_path,
+                gif_path,
+                width=self._cfg["gif_max_width"],
+                fps=self._cfg["gif_fps"],
+                max_seconds=self._cfg["gif_max_seconds"],
+                ffmpeg_path=self._cfg["gif_ffmpeg_path"],
+            )
+        except Exception as exc:
+            self._remove_temp(event, source_path)
+            self._remove_temp(event, gif_path)
+            if isinstance(exc, GifConversionError):
+                raise
+            raise GifConversionError(str(exc)) from exc
+        self._remove_temp(event, source_path)
+        track = getattr(event, "track_temporary_local_file", None)
+        if callable(track):
+            try:
+                track(gif_path)
+            except Exception:
+                pass
+        return gif_path
+
+    def _write_temp(self, event: AstrMessageEvent, data: bytes, suffix: str) -> str:
+        fd, path = tempfile.mkstemp(prefix="astrbot_x_tweet_", suffix=suffix)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+        except Exception:
+            self._remove_temp(event, path)
+            raise
+        track = getattr(event, "track_temporary_local_file", None)
+        if callable(track):
+            try:
+                track(path)
+            except Exception:
+                pass
+        return path
+
+    def _gif_component(
+        self, event: AstrMessageEvent, path: str, data: bytes
+    ) -> Any | None:
+        track = getattr(event, "track_temporary_local_file", None)
+        if callable(track):
+            try:
+                return Image.fromFileSystem(path)
+            except Exception:
+                logger.debug("x_tweet: GIF path failed, using bytes")
+                self._remove_temp(event, path)
+        else:
+            self._remove_temp(event, path)
+        try:
+            return Image.fromBytes(data)
+        except Exception:
+            try:
+                return Image(file="base64://" + base64.b64encode(data).decode("ascii"))
+            except Exception:
+                logger.exception("x_tweet: could not build GIF component")
+                return None
+
+    def _video_component(self, event: AstrMessageEvent, data: bytes) -> Any | None:
+        track = getattr(event, "track_temporary_local_file", None)
+        if callable(track):
+            path: str | None = None
+            try:
+                path = self._write_temp(event, data, ".mp4")
+                return Video.fromFileSystem(path)
+            except Exception:
+                logger.debug("x_tweet: video path failed, using base64")
+                if path:
+                    self._remove_temp(event, path)
+        try:
+            return Video.fromBase64(base64.b64encode(data).decode("ascii"))
+        except Exception:
+            try:
+                return Video(file="base64://" + base64.b64encode(data).decode("ascii"))
+            except Exception:
+                logger.exception("x_tweet: could not build video component")
+                return None
 
     def _image_component(self, event: AstrMessageEvent, photo: Any) -> Any | None:
         """Use an event-scoped temp file where possible, else base64."""

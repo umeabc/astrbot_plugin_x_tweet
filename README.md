@@ -1,6 +1,6 @@
 # X 推文解析（astrbot_plugin_x_tweet）
 
-发送 X/Twitter 链接，插件会读取推文作者、正文和图片并直接发到当前会话。
+发送 X/Twitter 链接，插件会读取推文作者、正文、图片和 GIF 并直接发到当前会话。
 
 支持：
 
@@ -9,6 +9,7 @@
 - 链接后可加 `zh-cn`、`zh` 或 `中文`，用 AstrBot LLM 翻译正文
 - 一条推文多张图时按顺序发送
 - 图片超过 N 张（默认 4 张）时先询问「是 / 否」
+- GIF 推文自动转成动画 GIF 发送；普通视频不抓取
 - 插件内独立代理设置，不受 AstrBot 全局代理配置影响
 - 可选外置鉴黄 worker：配置 worker 地址和模型名后才启用
 - fxtwitter → vxtwitter → syndication 多解析源自动回退
@@ -46,7 +47,7 @@ https://x.com/Iroha_14K/status/2002542796918698349
 
 也可以把本目录打成 zip 后在 AstrBot 插件页安装。
 
-依赖只有 `aiohttp`，AstrBot 本身已自带；`requirements.txt` 仍然保留，便于独立环境安装。
+依赖 `aiohttp` 和 `imageio-ffmpeg`（GIF 转换用，AstrBot 安装插件时会按 `requirements.txt` 安装）；如果系统已有 ffmpeg，也可以通过 `gif_ffmpeg_path` 指定。
 
 ## 配置
 
@@ -65,6 +66,12 @@ https://x.com/Iroha_14K/status/2002542796918698349
 | `translate_provider_id` | `""` | 中文翻译使用的 AstrBot Provider ID；留空用当前会话默认 Provider。 |
 | `translate_model` | `""` | 中文翻译使用的模型名；留空用所选 Provider 的默认模型。 |
 | `translate_timeout_seconds` | `30` | 翻译请求超时，5–120 秒。 |
+| `gif_max_width` | `640` | GIF 最大宽度，160–1280 像素。 |
+| `gif_fps` | `15` | GIF 帧率，5–30。 |
+| `gif_max_seconds` | `10` | GIF 最多截取秒数，1–30。 |
+| `gif_max_bytes` | `31457280` | GIF 源视频下载上限，默认 30 MiB。 |
+| `gif_ffmpeg_path` | `""` | ffmpeg 路径；留空用 PATH 或 imageio-ffmpeg。 |
+| `gif_fallback_video` | `true` | GIF 转换失败时改为发送 MP4 视频。 |
 | `nsfw_enabled` | `false` | 是否启用外置鉴黄；默认关闭。 |
 | `nsfw_worker_url` | `""` | worker 完整地址，例如 `http://127.0.0.1:9000/moderate`。 |
 | `nsfw_worker_token` | `""` | worker 的 Bearer Token，可选。 |
@@ -99,6 +106,22 @@ https://x.com/Iroha_14K/status/2002542796918698349
 - 超过 `confirm_timeout_seconds` 未回复则失效，需要重新发链接。
 
 确认状态只保存在内存中，AstrBot 重启后会清空。
+
+## GIF 支持
+
+只处理解析结果里 `type: "gif"` 的媒体（X 的“GIF”左下角标识），普通视频（左下角有倒计时）不会下载。
+
+X 的 GIF 实际以 MP4 存储，插件会：
+
+1. 通过代理下载该 MP4
+2. 用 ffmpeg 转成循环播放的 GIF（默认 640 宽、15fps、最多 10 秒）
+3. 以 AstrBot 图片组件发送 GIF
+
+`requirements.txt` 已包含 `imageio-ffmpeg`，通常无需手动装 ffmpeg；也可设置 `gif_ffmpeg_path` 使用系统 ffmpeg。
+
+如果转换失败且 `gif_fallback_video: true`，会改为发送 MP4 视频并提示；设为 `false` 则跳过该 GIF。GIF 不计入“超过 4 张图片”的确认数量。
+
+GIF 转换出的字节在启用外置鉴黄时会作为 `.gif` 图片一起送检。
 
 ## 中文翻译
 

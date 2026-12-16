@@ -261,6 +261,39 @@ def test_parse_fxtwitter_video_marks_but_does_not_add_photo() -> None:
     tweet = parse_fxtwitter(data, SAMPLE_ID)
     assert tweet.has_video is True
     assert tweet.photos == []
+    assert tweet.gifs == []
+
+
+def test_parse_fxtwitter_gif() -> None:
+    data = {
+        "code": 200,
+        "tweet": {
+            "id": SAMPLE_ID,
+            "text": "gif tweet",
+            "author": {"name": "a", "screen_name": "b"},
+            "media": {
+                "all": [
+                    {
+                        "type": "gif",
+                        "url": "https://video.twimg.com/tweet_video/x.mp4",
+                        "thumbnail_url": "https://pbs.twimg.com/tweet_video_thumb/x.jpg",
+                        "width": 1920,
+                        "height": 1080,
+                        "duration": 0,
+                    }
+                ]
+            },
+        },
+    }
+    tweet = parse_fxtwitter(data, SAMPLE_ID)
+    assert tweet.has_video is True
+    assert tweet.photos == []
+    assert len(tweet.gifs) == 1
+    gif = tweet.gifs[0]
+    assert gif.kind == "gif"
+    assert gif.url == "https://video.twimg.com/tweet_video/x.mp4"
+    assert gif.thumbnail_url == "https://pbs.twimg.com/tweet_video_thumb/x.jpg?name=orig"
+    assert (gif.width, gif.height) == (1920, 1080)
 
 
 def test_parse_vxtwitter() -> None:
@@ -303,6 +336,26 @@ def test_parse_vxtwitter_invalid() -> None:
         parse_vxtwitter({"unexpected": True}, SAMPLE_ID)
 
 
+def test_parse_vxtwitter_gif() -> None:
+    data = {
+        "text": "gif",
+        "user_name": "Name",
+        "user_screen_name": "handle",
+        "tweetID": SAMPLE_ID,
+        "media_extended": [
+            {
+                "type": "gif",
+                "url": "https://video.twimg.com/tweet_video/x.mp4",
+                "thumbnail_url": "https://pbs.twimg.com/tweet_video_thumb/x.jpg",
+            }
+        ],
+    }
+    tweet = parse_vxtwitter(data, SAMPLE_ID)
+    assert tweet.gifs[0].url == "https://video.twimg.com/tweet_video/x.mp4"
+    assert tweet.photos == []
+    assert tweet.has_video is True
+
+
 def test_parse_syndication() -> None:
     data = {
         "__typename": "Tweet",
@@ -324,3 +377,26 @@ def test_parse_syndication() -> None:
 def test_parse_syndication_empty_is_not_found() -> None:
     with pytest.raises(TweetNotFound):
         parse_syndication({}, SAMPLE_ID)
+
+
+def test_parse_syndication_gif() -> None:
+    data = {
+        "__typename": "Tweet",
+        "id_str": SAMPLE_ID,
+        "text": "gif https://t.co/abc",
+        "user": {"name": "Name", "screen_name": "handle"},
+        "video": {
+            "contentType": "gif",
+            "poster": "https://pbs.twimg.com/tweet_video_thumb/x.jpg",
+            "variants": [
+                {
+                    "type": "video/mp4",
+                    "src": "https://video.twimg.com/tweet_video/x.mp4",
+                }
+            ],
+        },
+    }
+    tweet = parse_syndication(data, SAMPLE_ID)
+    assert tweet.has_video is True
+    assert tweet.gifs[0].url == "https://video.twimg.com/tweet_video/x.mp4"
+    assert tweet.gifs[0].thumbnail_url == "https://pbs.twimg.com/tweet_video_thumb/x.jpg?name=orig"

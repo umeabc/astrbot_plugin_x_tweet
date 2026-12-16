@@ -59,8 +59,22 @@ class Image:
         return Image(file=f"bytes:{len(data)}")
 
 
+@dataclass
+class Video:
+    file: str
+
+    @staticmethod
+    def fromFileSystem(path: str) -> "Video":
+        return Video(file=f"file:{path}")
+
+    @staticmethod
+    def fromBase64(data: str) -> "Video":
+        return Video(file=f"base64:{len(data)}")
+
+
 components_mod.Plain = Plain
 components_mod.Image = Image
+components_mod.Video = Video
 sys.modules["astrbot.api.message_components"] = components_mod
 
 star_mod = types.ModuleType("astrbot.api.star")
@@ -81,10 +95,14 @@ sys.modules["astrbot.api.star"] = star_mod
 
 # ------------------------------------------------------------------------------
 
+import astrbot_plugin_x_tweet.main as main_mod  # noqa: E402
 from astrbot_plugin_x_tweet.main import XTweetPlugin  # noqa: E402
+from astrbot_plugin_x_tweet.gif import GifConversionError  # noqa: E402
 from astrbot_plugin_x_tweet.nsfw import NSFWBlocked, NSFWError  # noqa: E402
 from astrbot_plugin_x_tweet.translator import TranslationError, TranslationResult  # noqa: E402
 from astrbot_plugin_x_tweet.x_client import (  # noqa: E402
+    AnimatedMedia,
+    DownloadedClip,
     DownloadedPhoto,
     Tweet,
     TweetNotFound,
@@ -204,6 +222,14 @@ class FakeClient:
             for url in urls
         ], []
 
+    async def download_clips(self, urls: list[str]):
+        if isinstance(self.tweet, Exception):
+            return [], []
+        return [
+            DownloadedClip(data=b"mp4-bytes", extension=".mp4", source_url=url)
+            for url in urls
+        ], []
+
 
 def make_tweet(photo_count: int = 1) -> Tweet:
     return Tweet(
@@ -216,6 +242,24 @@ def make_tweet(photo_count: int = 1) -> Tweet:
         photos=[
             f"https://pbs.twimg.com/media/{index}.jpg?name=orig"
             for index in range(photo_count)
+        ],
+    )
+
+
+def make_gif_tweet() -> Tweet:
+    return Tweet(
+        id="2132753828940583179",
+        url="https://x.com/i/status/2132753828940583179",
+        author_name="RoamingTuna",
+        screen_name="RoamingTuna",
+        text="gif tweet",
+        lang="en",
+        gifs=[
+            AnimatedMedia(
+                url="https://video.twimg.com/tweet_video/test.mp4",
+                kind="gif",
+                thumbnail_url="https://pbs.twimg.com/tweet_video_thumb/test.jpg",
+            )
         ],
     )
 
@@ -480,5 +524,43 @@ def test_translation_failure_keeps_original_with_warning() -> None:
         assert "北京路駅" in caption
         assert "自动翻译失败" in caption
         assert any(isinstance(part, Image) for part in parts)
+    finally:
+        event.cleanup()
+
+def test_gif_tweet_is_converted_and_sent_as_image(monkeypatch) -> None:
+    async def fake_convert(source, output, **kwargs):
+        with open(output, "wb") as handle:
+            handle.write(b"GIF89a-fake")
+        return output
+
+    monkeypatch.setattr(main_mod, "convert_to_gif", fake_convert)
+    plugin, _ = make_plugin(make_gif_tweet())
+    event = FakeEvent("https://x.com/RoamingTuna/status/2132753828940583179")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        images = [part for part in parts if isinstance(part, Image)]
+        assert len(images) == 1
+        assert images[0].file.endswith(".gif")
+        assert not any(isinstance(part, Video) for part in parts)
+    finally:
+        event.cleanup()
+
+
+def test_gif_conversion_failure_falls_back_to_video(monkeypatch) -> None:
+    async def fail_convert(source, output, **kwargs):
+        raise GifConversionError("ffmpeg missing")
+
+    monkeypatch.setattr(main_mod, "convert_to_gif", fail_convert)
+    plugin, _ = make_plugin(make_gif_tweet())
+    event = FakeEvent("https://x.com/RoamingTuna/status/2132753828940583179")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        assert any(isinstance(part, Video) for part in parts)
+        assert any(
+            isinstance(part, Plain) and "GIF 转换失败" in part.text
+            for part in parts
+        )
     finally:
         event.cleanup()
