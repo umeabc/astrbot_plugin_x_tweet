@@ -1,4 +1,4 @@
-"""Compose multiple tweet photos into one grid image."""
+"""Compose multiple tweet photos/GIF thumbnails into one grid image."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class _Cell:
     row: int
     col: int
     row_span: int = 1
-    col_span: int = 1
+    columns_in_row: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,48 +26,75 @@ class _Layout:
     cells: tuple[_Cell, ...]
 
 
+def _cells(indices: range, row: int, columns: int) -> list[_Cell]:
+    return [
+        _Cell(index=index, row=row, col=position, columns_in_row=columns)
+        for position, index in enumerate(indices)
+    ]
+
+
 def layout_for(count: int) -> _Layout:
     """Return the layout used by the collage.
 
     * 2: 1x2 side by side
     * 3: left 1 large, right 2/3 stacked
     * 4: 2x2 grid
-    * 5-6: 3 columns x 2 rows
-    * 7-9: 3x3 grid
+    * 5: top 2, bottom 3
+    * 6: 3x2 grid
+    * 7: top 3, bottom 4
+    * 8: 4x2 grid
+    * 9: 3x3 grid (九宫格)
     """
+    if count <= 1:
+        return _Layout(1, 1, (_Cell(index=0, row=0, col=0, columns_in_row=1),))
     if count == 2:
-        return _Layout(2, 1, (_Cell(0, 0, 0), _Cell(1, 0, 1)))
+        return _Layout(2, 1, tuple(_cells(range(2), 0, 2)))
     if count == 3:
         return _Layout(
             2,
             2,
             (
-                _Cell(0, 0, 0, row_span=2),
-                _Cell(1, 0, 1),
-                _Cell(2, 1, 1),
+                _Cell(index=0, row=0, col=0, row_span=2, columns_in_row=2),
+                _Cell(index=1, row=0, col=1, columns_in_row=2),
+                _Cell(index=2, row=1, col=1, columns_in_row=2),
             ),
         )
     if count == 4:
         return _Layout(
             2,
             2,
-            (
-                _Cell(0, 0, 0),
-                _Cell(1, 0, 1),
-                _Cell(2, 1, 0),
-                _Cell(3, 1, 1),
-            ),
+            tuple(_cells(range(2), 0, 2)) + tuple(_cells(range(2, 4), 1, 2)),
         )
-    if count <= 6:
+    if count == 5:
         return _Layout(
             3,
             2,
-            tuple(_Cell(i, i // 3, i % 3) for i in range(count)),
+            tuple(_cells(range(2), 0, 2)) + tuple(_cells(range(2, 5), 1, 3)),
+        )
+    if count == 6:
+        return _Layout(
+            3,
+            2,
+            tuple(_cells(range(3), 0, 3)) + tuple(_cells(range(3, 6), 1, 3)),
+        )
+    if count == 7:
+        return _Layout(
+            4,
+            2,
+            tuple(_cells(range(3), 0, 3)) + tuple(_cells(range(3, 7), 1, 4)),
+        )
+    if count == 8:
+        return _Layout(
+            4,
+            2,
+            tuple(_cells(range(4), 0, 4)) + tuple(_cells(range(4, 8), 1, 4)),
         )
     return _Layout(
         3,
         3,
-        tuple(_Cell(i, i // 3, i % 3) for i in range(count)),
+        tuple(_cells(range(3), 0, 3))
+        + tuple(_cells(range(3, 6), 1, 3))
+        + tuple(_cells(range(6, 9), 2, 3)),
     )
 
 
@@ -99,10 +126,11 @@ def make_collage(
     layout = layout_for(len(images))
     width = layout.columns * cell + (layout.columns + 1) * gap
     height = layout.rows * cell + (layout.rows + 1) * gap
+    inner_width = width - 2 * gap
     canvas = Image.new("RGB", (width, height), bg[:3])
 
-    for position, spec in enumerate(layout.cells):
-        if position >= len(images):
+    for spec in layout.cells:
+        if spec.index >= len(images):
             break
         try:
             with Image.open(BytesIO(images[spec.index])) as opened:
@@ -117,9 +145,12 @@ def make_collage(
         except Exception as exc:  # noqa: BLE001
             raise CollageError(f"无法读取第 {spec.index + 1} 张图片：{exc}") from exc
 
-        target_w = spec.col_span * cell + (spec.col_span - 1) * gap
+        row_width = (
+            inner_width - (spec.columns_in_row - 1) * gap
+        ) / spec.columns_in_row
+        target_w = max(1, int(round(row_width)))
         target_h = spec.row_span * cell + (spec.row_span - 1) * gap
-        x = gap + spec.col * (cell + gap)
+        x = gap + spec.col * (target_w + gap)
         y = gap + spec.row * (cell + gap)
 
         if mode == "cover":

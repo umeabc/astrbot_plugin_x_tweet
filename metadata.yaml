@@ -2,6 +2,6 @@ name: astrbot_plugin_x_tweet
 display_name: X 推文解析
 desc: 发送 X/Twitter 链接，自动获取作者、正文、发布时间、互动数据、图片与 GIF；支持多图拼图、/photo/序号单张抓取、中文翻译、插件独立代理和可选外置鉴黄
 short_desc: X 链接直出正文、翻译、时间、互动、图片与 GIF，支持多图拼图
-version: v1.0.8
+version: v1.0.9
 author: umeabc
 repo: https://github.com/umeabc/astrbot_plugin_x_tweet
