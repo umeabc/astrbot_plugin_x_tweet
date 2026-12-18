@@ -15,6 +15,7 @@ from astrbot_plugin_x_tweet.x_client import (
     Tweet,
     TweetNotFound,
     XFetchError,
+    extract_photo_index,
     extract_tweet_id,
     extract_tweet_language,
     parse_fxtwitter,
@@ -400,3 +401,18 @@ def test_parse_syndication_gif() -> None:
     assert tweet.has_video is True
     assert tweet.gifs[0].url == "https://video.twimg.com/tweet_video/x.mp4"
     assert tweet.gifs[0].thumbnail_url == "https://pbs.twimg.com/tweet_video_thumb/x.jpg?name=orig"
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("https://x.com/u/status/123/photo/2", 2),
+        ("https://x.com/u/status/123/zh-cn/photo/2", 2),
+        ("https://x.com/u/status/123/photo/1?x=1", 1),
+        ("https://x.com/u/status/123/photo/0", 0),
+        ("https://x.com/u/status/123", None),
+        ("https://x.com/u/status/123/photo/", None),
+    ],
+)
+def test_extract_photo_index(text: str, expected: int | None) -> None:
+    assert extract_photo_index(text) == expected

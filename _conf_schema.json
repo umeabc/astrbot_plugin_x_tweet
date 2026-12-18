@@ -9,16 +9,6 @@
     "default": 15,
     "description": "单次 HTTP 请求超时（秒），范围 3..120。"
   },
-  "max_images_before_ask": {
-    "type": "int",
-    "default": 4,
-    "description": "图片数量超过该值时先询问是否全部发送，范围 1..20。设为 4 即“超过 4 张才询问”。"
-  },
-  "confirm_timeout_seconds": {
-    "type": "int",
-    "default": 120,
-    "description": "多图确认等待时间（秒），超时后需重新发送链接，范围 15..600。"
-  },
   "providers": {
     "type": "list",
     "default": ["fxtwitter", "vxtwitter", "syndication"],
@@ -93,6 +83,36 @@
     "type": "bool",
     "default": true,
     "description": "GIF 转换失败时是否改为发送 MP4 视频；关闭则跳过该 GIF。"
+  },
+  "collage_enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "多张图片是否自动拼成一张图；1 张不拼，2–9 张按布局拼接。"
+  },
+  "collage_max_images": {
+    "type": "int",
+    "default": 9,
+    "description": "拼图上限，最大 9。推文图片超过该数量且未指定 /photo/序号 时拒绝发送图片。"
+  },
+  "collage_cell_size": {
+    "type": "int",
+    "default": 512,
+    "description": "拼图单格边长（像素），范围 160..1024。"
+  },
+  "collage_gap": {
+    "type": "int",
+    "default": 8,
+    "description": "拼图图片间距（像素），范围 0..32。"
+  },
+  "collage_fit": {
+    "type": "string",
+    "default": "cover",
+    "description": "图片适配方式：cover（裁剪填满）或 contain（完整显示，留背景边）。"
+  },
+  "collage_bg": {
+    "type": "string",
+    "default": "#111111",
+    "description": "拼图背景色，十六进制颜色，例如 #111111 或 #ffffff。"
   },
   "nsfw_enabled": {
     "type": "bool",

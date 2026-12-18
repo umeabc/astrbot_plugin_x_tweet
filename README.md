@@ -7,9 +7,9 @@
 - 直接发送链接，或使用 `/x 链接`
 - 显示 `昵称 (@用户名)`、正文、发布时间和互动数据
 - 链接后可加 `zh-cn`、`zh` 或 `中文`，用 AstrBot LLM 翻译正文
-- 一条推文多张图时按顺序发送
-- 图片超过 N 张（默认 4 张）时先询问「是 / 否」
-- GIF 推文自动转成动画 GIF 发送；普通视频不抓取
+- 多张图自动缩放拼成一张图：2 张左右并排、3 张左 1 右 2/3、4 张 2x2、5–9 张网格（9 张为九宫格）
+- 超过 9 张图片时，必须在链接中带 `/photo/序号` 指定单张
+- GIF 推文自动转成动画 GIF 发送；多个 GIF 取首帧拼缩略图并标记 `GIF`；普通视频不抓取
 - 插件内独立代理设置，不受 AstrBot 全局代理配置影响
 - 可选外置鉴黄 worker：配置 worker 地址和模型名后才启用
 - fxtwitter → vxtwitter → syndication 多解析源自动回退
@@ -47,7 +47,7 @@ https://x.com/Iroha_14K/status/2002542796918698349
 
 也可以把本目录打成 zip 后在 AstrBot 插件页安装。
 
-依赖 `aiohttp` 和 `imageio-ffmpeg`（GIF 转换用，AstrBot 安装插件时会按 `requirements.txt` 安装）；如果系统已有 ffmpeg，也可以通过 `gif_ffmpeg_path` 指定。
+依赖 `aiohttp`、`imageio-ffmpeg`（GIF 转换）和 `Pillow`（多图拼图），AstrBot 安装插件时会按 `requirements.txt` 安装；如果系统已有 ffmpeg，也可以通过 `gif_ffmpeg_path` 指定。
 
 ## 配置
 
@@ -55,8 +55,12 @@ https://x.com/Iroha_14K/status/2002542796918698349
 | --- | --- | --- |
 | `proxy` | `""` | 插件独立代理。默认直连；例如填 `http://127.0.0.1:7890`，也支持 `http://user:pass@host:port`。 |
 | `timeout_seconds` | `15` | 单次 HTTP 超时，3–120 秒。 |
-| `max_images_before_ask` | `4` | 超过该数量先询问；设为 4 即“超过 4 张才问”。 |
-| `confirm_timeout_seconds` | `120` | 等待「是 / 否」的秒数，15–600 秒。 |
+| `collage_enabled` | `true` | 多张图片是否自动拼接成一张图。 |
+| `collage_max_images` | `9` | 拼图上限，最大 9；超过且未指定 `/photo/序号` 时拒绝发送图片。 |
+| `collage_cell_size` | `512` | 拼图单格边长，160–1024 像素。 |
+| `collage_gap` | `8` | 拼图图片间距，0–32 像素。 |
+| `collage_fit` | `cover` | `cover` 裁剪填满或 `contain` 完整显示。 |
+| `collage_bg` | `#111111` | 拼图背景色。 |
 | `providers` | `["fxtwitter","vxtwitter","syndication"]` | 解析源顺序，失败自动回退。 |
 | `include_quote` | `true` | 是否附带引用推文的作者和文字。 |
 | `include_source_link` | `false` | 是否在末尾附带原推文链接。 |
@@ -89,23 +93,31 @@ https://x.com/Iroha_14K/status/2002542796918698349
 >
 > 如果 AstrBot 跑在 Docker 中，容器里的 `127.0.0.1` 不是宿主机，通常需要改成 `http://host.docker.internal:7890`（Windows/macOS）或宿主机局域网 IP。
 
-## 多图确认
+## 多图拼接与单张抓取
 
-图片数量 `<= max_images_before_ask` 时直接全部发送。
+不再询问「是否发送全部图片」，而是自动拼图：
 
-超过阈值时，先发送作者、正文和提示：
+| 图片数 | 布局 |
+| --- | --- |
+| 1 | 原图直接发送 |
+| 2 | 左右并排 |
+| 3 | 左边第 1 张，右边第 2、3 张上下排列 |
+| 4 | 2x2 网格（1 2 / 3 4） |
+| 5–6 | 3 列 x 2 行 |
+| 7–9 | 3x3 网格，9 张为九宫格 |
+
+拼图图片按顺序编号，超出 `collage_max_images` 的部分不会进入拼图。
+
+如果推文超过 9 张图片，链接里**必须**带 `/photo/序号`，只抓取指定的一张，例如：
 
 ```text
-🖼 这条推文有 5 张图片（超过 4 张）。
-是否全部发送？回复「是」发送全部，回复「否」不发送图片。
+https://x.com/user/status/123/photo/2
+https://x.com/user/status/123/zh-cn/photo/2
 ```
 
-- 回复 `是 / 好 / 全部 / yes / y / ok`：发送全部图片。
-- 回复 `否 / 不 / 不要 / 不用 / no / n`：不发送图片。
-- 只有发起解析的同一发送者可以确认；群聊里其他人回复不会触发。
-- 超过 `confirm_timeout_seconds` 未回复则失效，需要重新发链接。
+不带 `/photo/序号` 时会直接提示改用带序号的链接，不会发送图片。序号从 1 开始；序号超出图片总数会报错。图片和 GIF 一起计数时，图片在前、GIF 在后。
 
-确认状态只保存在内存中，AstrBot 重启后会清空。
+拼图默认使用 Pillow 裁剪填满单元格（`collage_fit: cover`）；改成 `contain` 可完整显示原图并保留背景边。拼图失败时会回退为分别发送图片并提示。
 
 ## GIF 支持
 
@@ -119,7 +131,9 @@ X 的 GIF 实际以 MP4 存储，插件会：
 
 `requirements.txt` 已包含 `imageio-ffmpeg`，通常无需手动装 ffmpeg；也可设置 `gif_ffmpeg_path` 使用系统 ffmpeg。
 
-如果转换失败且 `gif_fallback_video: true`，会改为发送 MP4 视频并提示；设为 `false` 则跳过该 GIF。GIF 不计入“超过 4 张图片”的确认数量。
+如果转换失败且 `gif_fallback_video: true`，会改为发送 MP4 视频并提示；设为 `false` 则跳过该 GIF。
+
+如果一条推文里有多个 GIF，会截取每个 GIF 的首帧拼成缩略图，并在缩略图左下角标记 `GIF`；单个 GIF 仍发送动画 GIF。GIF 计入 `/photo/序号` 的图片总数（图片在前、GIF 在后）。
 
 GIF 转换出的字节在启用外置鉴黄时会作为 `.gif` 图片一起送检。
 
@@ -167,8 +181,8 @@ https://x.com/user/status/123?lang=zh-cn
 
 启用后的流程：
 
-- 图片先下载，再逐张发送给 worker 检测，全部通过后才发送。
-- 超过 4 张图的确认流程不变：用户回复「是」后才下载并检测；任一图片未通过或 worker 异常，则不发图片。
+- 图片先下载，再逐张发送给 worker 检测，全部通过后才拼图/发送。
+- 任一图片未通过或 worker 异常，则不发送图片。
 - 未通过时仍会保留正文/时间/互动数据，并追加提示：
   - 未通过：`🚫 图片未通过内容安全检查，已取消发送。`
   - 服务异常且 `nsfw_fail_closed: true`：`⚠️ 图片内容安全检查失败，已取消发送。`
@@ -252,9 +266,9 @@ curl -x http://127.0.0.1:7890 https://api.fxtwitter.com/status/20
 
 图片走 `pbs.twimg.com`，有些代理只允许 API 域名。请确认代理支持该域名；失败时插件会提示“X 张图片下载失败”，不会影响正文。
 
-**超过 4 张图没有询问**
+**超过 9 张图时没有发送图片**
 
-检查 `max_images_before_ask` 是否被改大；只有主贴图片数量严格大于该值才会询问。
+超过 9 张图片必须在链接中加 `/photo/序号` 指定单张，例如 `.../photo/1`；不带序号时插件会提示而不发送图片。
 
 **群里任何人发 X 链接都会触发**
 

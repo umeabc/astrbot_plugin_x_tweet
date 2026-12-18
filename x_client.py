@@ -36,6 +36,9 @@ LINK_RE = re.compile(
     r"(?:/(?P<lang>zh(?:-[A-Za-z]{2,4})?|cn|中文|%E4%B8%AD%E6%96%87))?"
 )
 QUERY_LANG_RE = re.compile(r"(?i)[?&]lang=(?P<lang>zh(?:-[A-Za-z]{2,4})?|cn|中文|%E4%B8%AD%E6%96%87)")
+PHOTO_INDEX_RE = re.compile(
+    r"(?i)/status/\d{1,25}(?:/[A-Za-z0-9_-]+)?/photo/(\d{1,2})(?=[/?#]|$)"
+)
 
 _YES_WORDS = (
     r"是|是的|好|好的|可以|要|发|发吧|发送|发一下|发出来|全部|全都|全发|都发|"
@@ -173,6 +176,14 @@ def extract_tweet_language(text: str | None) -> str | None:
     if query:
         return normalize_translation_language(unquote(query.group("lang")))
     return None
+
+
+def extract_photo_index(text: str | None) -> int | None:
+    """Return the 1-based ``/photo/N`` index, or None when not requested."""
+    if not text:
+        return None
+    match = PHOTO_INDEX_RE.search(text)
+    return int(match.group(1)) if match else None
 
 
 def canonical_tweet_url(tweet_id: str) -> str:

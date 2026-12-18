@@ -264,6 +264,25 @@ def make_gif_tweet() -> Tweet:
     )
 
 
+def make_multi_gif_tweet(count: int = 2) -> Tweet:
+    return Tweet(
+        id="2132753828940583179",
+        url="https://x.com/i/status/2132753828940583179",
+        author_name="RoamingTuna",
+        screen_name="RoamingTuna",
+        text="multi gif tweet",
+        lang="en",
+        gifs=[
+            AnimatedMedia(
+                url=f"https://video.twimg.com/tweet_video/test{index}.mp4",
+                kind="gif",
+                thumbnail_url=f"https://pbs.twimg.com/tweet_video_thumb/test{index}.jpg",
+            )
+            for index in range(count)
+        ],
+    )
+
+
 def make_plugin(
     tweet: Tweet | Exception,
     *,
@@ -291,50 +310,16 @@ async def collect(generator) -> list[Result]:
     return [item async for item in generator]
 
 
-def test_large_tweet_asks_then_yes_sends_all_images() -> None:
+def _patch_collage(monkeypatch):
+    def fake_collage(images, **kwargs):
+        return b"collage-bytes"
+
+    monkeypatch.setattr(main_mod, "make_collage", fake_collage)
+
+
+def test_five_images_are_collaged_into_one_image(monkeypatch) -> None:
+    _patch_collage(monkeypatch)
     tweet = make_tweet(5)
-    plugin, _ = make_plugin(tweet)
-    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
-    try:
-        results = asyncio.run(collect(plugin.on_x_link(event)))
-        assert len(results) == 1
-        assert results[0].kind == "plain"
-        assert "5 张图片" in results[0].payload
-        assert "是否全部发送" in results[0].payload
-        assert event.stopped is True
-        assert len(plugin._pending) == 1
-
-        confirm = FakeEvent("是", sender="u1", session="s1")
-        results = asyncio.run(collect(plugin.on_confirm(confirm)))
-        assert len(results) == 1
-        assert results[0].kind == "chain"
-        images = [part for part in results[0].payload if isinstance(part, Image)]
-        assert len(images) == 5
-        assert confirm.stopped is True
-        assert plugin._pending == {}
-    finally:
-        event.cleanup()
-        confirm.cleanup()
-
-
-def test_no_confirmation_sends_no_images() -> None:
-    tweet = make_tweet(5)
-    plugin, _ = make_plugin(tweet)
-    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
-    try:
-        asyncio.run(collect(plugin.on_x_link(event)))
-        confirm = FakeEvent("否")
-        results = asyncio.run(collect(plugin.on_confirm(confirm)))
-        assert len(results) == 1
-        assert results[0].kind == "plain"
-        assert "不发送图片" in results[0].payload
-        assert plugin._pending == {}
-    finally:
-        event.cleanup()
-
-
-def test_four_images_send_automatically() -> None:
-    tweet = make_tweet(4)
     plugin, _ = make_plugin(tweet)
     event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
     try:
@@ -342,53 +327,81 @@ def test_four_images_send_automatically() -> None:
         assert len(results) == 1
         assert results[0].kind == "chain"
         parts = results[0].payload
-        assert isinstance(parts[0], Plain)
-        assert parts[0].text == "黒見いろは＠おうち待機中 (@Iroha_14K)\n北京路駅"
-        assert len([part for part in parts if isinstance(part, Image)]) == 4
-        assert plugin._pending == {}
+        images = [part for part in parts if isinstance(part, Image)]
+        assert len(images) == 1
+        assert images[0].file.endswith(".jpg")
+        assert "是否全部发送" not in "".join(
+            part.text for part in parts if isinstance(part, Plain)
+        )
     finally:
         event.cleanup()
 
 
-def test_other_sender_cannot_confirm() -> None:
-    tweet = make_tweet(5)
-    plugin, _ = make_plugin(tweet)
-    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349", sender="u1")
-    try:
-        asyncio.run(collect(plugin.on_x_link(event)))
-        other = FakeEvent("是", sender="u2", session="s1")
-        results = asyncio.run(collect(plugin.on_confirm(other)))
-        assert results == []
-        assert len(plugin._pending) == 1
-
-        owner = FakeEvent("是", sender="u1", session="s1")
-        results = asyncio.run(collect(plugin.on_confirm(owner)))
-        assert len(results) == 1
-        assert results[0].kind == "chain"
-    finally:
-        event.cleanup()
-        owner.cleanup()
-
-
-def test_confirmation_timeout() -> None:
-    tweet = make_tweet(5)
+def test_four_images_are_collaged_into_one_image(monkeypatch) -> None:
+    _patch_collage(monkeypatch)
+    tweet = make_tweet(4)
     plugin, _ = make_plugin(tweet)
     event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
     try:
-        asyncio.run(collect(plugin.on_x_link(event)))
-        pending = next(iter(plugin._pending.values()))
-        pending.created_at -= 121
-        results = asyncio.run(collect(plugin.on_confirm(FakeEvent("是"))))
-        assert len(results) == 1
-        assert "超时" in results[0].payload
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        assert isinstance(parts[0], Plain)
+        assert parts[0].text == "黒見いろは＠おうち待機中 (@Iroha_14K)\n北京路駅"
+        assert len([part for part in parts if isinstance(part, Image)]) == 1
     finally:
         event.cleanup()
 
 
-def test_unrelated_yes_is_ignored() -> None:
-    plugin, _ = make_plugin(make_tweet(1))
-    results = asyncio.run(collect(plugin.on_confirm(FakeEvent("是"))))
-    assert results == []
+def test_two_images_are_collaged(monkeypatch) -> None:
+    _patch_collage(monkeypatch)
+    tweet = make_tweet(2)
+    plugin, _ = make_plugin(tweet)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        images = [part for part in results[0].payload if isinstance(part, Image)]
+        assert len(images) == 1
+    finally:
+        event.cleanup()
+
+
+def test_ten_images_without_photo_index_is_rejected() -> None:
+    tweet = make_tweet(10)
+    plugin, _ = make_plugin(tweet)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        assert len(results) == 1
+        assert results[0].kind == "plain"
+        assert "超过 9 张" in results[0].payload
+        assert "/photo/" in results[0].payload
+        assert event.stopped is True
+    finally:
+        event.cleanup()
+
+
+def test_ten_images_with_photo_index_sends_only_selected() -> None:
+    tweet = make_tweet(10)
+    plugin, _ = make_plugin(tweet)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349/photo/7")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        images = [part for part in results[0].payload if isinstance(part, Image)]
+        assert len(images) == 1
+    finally:
+        event.cleanup()
+
+
+def test_photo_index_out_of_range_is_rejected() -> None:
+    tweet = make_tweet(2)
+    plugin, _ = make_plugin(tweet)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349/photo/3")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        assert results[0].kind == "plain"
+        assert "只有 2 张图片" in results[0].payload
+    finally:
+        event.cleanup()
 
 
 def test_not_found_error() -> None:
@@ -429,26 +442,6 @@ def test_nsfw_blocked_small_tweet_sends_text_and_warning_only() -> None:
         assert nsfw.calls == 1
     finally:
         event.cleanup()
-
-
-def test_nsfw_blocked_after_large_tweet_confirmation_sends_warning_only() -> None:
-    tweet = make_tweet(5)
-    nsfw = FakeNSFW(NSFWBlocked("explicit"))
-    plugin, _ = make_plugin(tweet, nsfw=nsfw)
-    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
-    try:
-        asyncio.run(collect(plugin.on_x_link(event)))
-        confirm = FakeEvent("是")
-        results = asyncio.run(collect(plugin.on_confirm(confirm)))
-        assert len(results) == 1
-        parts = results[0].payload
-        assert len(parts) == 1
-        assert isinstance(parts[0], Plain)
-        assert "未通过内容安全检查" in parts[0].text
-        assert nsfw.calls == 1
-    finally:
-        event.cleanup()
-        confirm.cleanup()
 
 
 def test_nsfw_error_fail_closed_blocks_images() -> None:
@@ -562,5 +555,81 @@ def test_gif_conversion_failure_falls_back_to_video(monkeypatch) -> None:
             isinstance(part, Plain) and "GIF 转换失败" in part.text
             for part in parts
         )
+    finally:
+        event.cleanup()
+
+def test_multiple_gifs_become_thumbnail_collage_with_gif_badges(monkeypatch) -> None:
+    async def fake_frame(source, output, **kwargs):
+        with open(output, "wb") as handle:
+            handle.write(b"first-frame-jpg")
+        return output
+
+    recorded = {}
+
+    def fake_collage(images, **kwargs):
+        recorded["badges"] = kwargs.get("badges")
+        recorded["count"] = len(images)
+        return b"gif-collage"
+
+    monkeypatch.setattr(main_mod, "extract_first_frame", fake_frame)
+    monkeypatch.setattr(main_mod, "make_collage", fake_collage)
+    plugin, _ = make_plugin(make_multi_gif_tweet(2))
+    event = FakeEvent("https://x.com/RoamingTuna/status/2132753828940583179")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        parts = results[0].payload
+        images = [part for part in parts if isinstance(part, Image)]
+        assert len(images) == 1
+        assert images[0].file.endswith(".jpg")
+        assert recorded["badges"] == ["GIF", "GIF"]
+        assert recorded["count"] == 2
+    finally:
+        event.cleanup()
+
+
+def test_single_gif_still_uses_animated_gif(monkeypatch) -> None:
+    async def fake_convert(source, output, **kwargs):
+        with open(output, "wb") as handle:
+            handle.write(b"GIF89a-fake")
+        return output
+
+    monkeypatch.setattr(main_mod, "convert_to_gif", fake_convert)
+    plugin, _ = make_plugin(make_gif_tweet())
+    event = FakeEvent("https://x.com/RoamingTuna/status/2132753828940583179")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        images = [part for part in results[0].payload if isinstance(part, Image)]
+        assert len(images) == 1
+        assert images[0].file.endswith(".gif")
+    finally:
+        event.cleanup()
+
+def test_photo_index_selects_single_gif(monkeypatch) -> None:
+    async def fake_convert(source, output, **kwargs):
+        with open(output, "wb") as handle:
+            handle.write(b"GIF89a-fake")
+        return output
+
+    monkeypatch.setattr(main_mod, "convert_to_gif", fake_convert)
+    plugin, _ = make_plugin(make_multi_gif_tweet(2))
+    event = FakeEvent("https://x.com/RoamingTuna/status/2132753828940583179/photo/2")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        images = [part for part in results[0].payload if isinstance(part, Image)]
+        assert len(images) == 1
+        assert images[0].file.endswith(".gif")
+    finally:
+        event.cleanup()
+
+
+def test_mixed_photos_and_gifs_over_nine_are_rejected() -> None:
+    tweet = make_tweet(5)
+    tweet.gifs = make_multi_gif_tweet(5).gifs
+    plugin, _ = make_plugin(tweet)
+    event = FakeEvent("https://x.com/Iroha_14K/status/2002542796918698349")
+    try:
+        results = asyncio.run(collect(plugin.on_x_link(event)))
+        assert results[0].kind == "plain"
+        assert "超过 9 张" in results[0].payload
     finally:
         event.cleanup()

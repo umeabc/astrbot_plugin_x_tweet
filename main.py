@@ -1,16 +1,17 @@
-"""AstrBot plugin: turn an X/Twitter link into author, text and images.
+"""AstrBot plugin: turn an X/Twitter link into author, text, images and GIFs.
 
 Usage:
     https://x.com/Iroha_14K/status/2002542796918698349
-    /x https://x.com/Iroha_14K/status/2002542796918698349
+    /x https://x.com/Iroha_14K/status/2002542796918698349/photo/2
 
-When a tweet has more than ``max_images_before_ask`` photos, the plugin sends
-the text first and asks the sender whether to send all photos.  The next
-"是/否" message from that same sender is consumed by this plugin.
+Two to nine media items are composed into one collage.  A tweet with more than
+nine items requires a ``/photo/<index>`` link and then sends only that item.
+Multiple GIFs are represented by first-frame thumbnails with a GIF badge.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import re
@@ -31,8 +32,9 @@ from astrbot.api.message_components import Image, Plain, Video
 from astrbot.api.star import Context, Star
 
 try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
+    from .collage import CollageError, make_collage
     from .formatter import format_tweet_text, needs_confirmation
-    from .gif import GifConversionError, convert_to_gif
+    from .gif import GifConversionError, convert_to_gif, extract_first_frame
     from .nsfw import NSFWBlocked, NSFWClient, NSFWError
     from .translator import LLMTranslator, TranslationError
     from .x_client import (
@@ -45,13 +47,15 @@ try:  # loaded as data.plugins.astrbot_plugin_x_tweet.main
         TweetNotFound,
         XClient,
         XFetchError,
+        extract_photo_index,
         extract_tweet_id,
         extract_tweet_language,
         is_yes,
     )
 except ImportError:  # loaded as a loose module during development
+    from collage import CollageError, make_collage  # type: ignore
     from formatter import format_tweet_text, needs_confirmation  # type: ignore
-    from gif import GifConversionError, convert_to_gif  # type: ignore
+    from gif import GifConversionError, convert_to_gif, extract_first_frame  # type: ignore
     from nsfw import NSFWBlocked, NSFWClient, NSFWError  # type: ignore
     from translator import LLMTranslator, TranslationError  # type: ignore
     from x_client import (  # type: ignore
@@ -64,6 +68,7 @@ except ImportError:  # loaded as a loose module during development
         TweetNotFound,
         XClient,
         XFetchError,
+        extract_photo_index,
         extract_tweet_id,
         extract_tweet_language,
         is_yes,
@@ -204,6 +209,24 @@ def _parse_config(config: Any) -> dict[str, Any]:
         "gif_fallback_video": _as_bool(
             _config_get(config, "gif_fallback_video", True), True
         ),
+        "collage_enabled": _as_bool(
+            _config_get(config, "collage_enabled", True), True
+        ),
+        "collage_max_images": _clamp_int(
+            _config_get(config, "collage_max_images", 9), 9, 1, 9
+        ),
+        "collage_cell_size": _clamp_int(
+            _config_get(config, "collage_cell_size", 512), 512, 160, 1024
+        ),
+        "collage_gap": _clamp_int(
+            _config_get(config, "collage_gap", 8), 8, 0, 32
+        ),
+        "collage_fit": str(
+            _config_get(config, "collage_fit", "cover") or "cover"
+        ).strip().lower(),
+        "collage_bg": str(
+            _config_get(config, "collage_bg", "#111111") or "#111111"
+        ).strip(),
         "max_response_bytes": _clamp_int(
             _config_get(config, "max_response_bytes", 2 * 1024 * 1024),
             2 * 1024 * 1024,
@@ -324,10 +347,7 @@ class XTweetPlugin(Star):
         if not tweet_id:
             return
         requested_language = extract_tweet_language(raw)
-
-        key = self._pending_key(event)
-        self._pending.pop(key, None)
-        self._purge_pending()
+        photo_index = extract_photo_index(raw)
 
         try:
             client = await self._ensure_client()
@@ -346,6 +366,41 @@ class XTweetPlugin(Star):
             yield event.plain_result("❌ 获取推文时发生异常，请查看 AstrBot 日志。")
             self._stop(event)
             return
+
+        max_collage = self._cfg["collage_max_images"]
+        photo_urls: list[str] | None = None
+        gif_urls: list[str] | None = None
+        collage = False
+        total_media = len(tweet.photos) + len(tweet.gifs)
+        if photo_index is not None:
+            if photo_index < 1:
+                yield event.plain_result("❌ 图片序号必须从 1 开始。")
+                self._stop(event)
+                return
+            if photo_index > total_media:
+                yield event.plain_result(
+                    f"❌ 该推文只有 {total_media} 张图片，没有第 {photo_index} 张。"
+                )
+                self._stop(event)
+                return
+            if photo_index <= len(tweet.photos):
+                photo_urls = [tweet.photos[photo_index - 1]]
+                gif_urls = []
+            else:
+                gif_urls = [tweet.gifs[photo_index - len(tweet.photos) - 1].url]
+                photo_urls = []
+        else:
+            if total_media > max_collage:
+                yield event.plain_result(
+                    f"❌ 该推文有 {total_media} 张图片，超过 {max_collage} 张。\n"
+                    "请使用带 /photo/序号 的链接指定单张图片，例如：\n"
+                    f"{tweet.url}/photo/1"
+                )
+                self._stop(event)
+                return
+            photo_urls = tweet.photos
+            gif_urls = [gif.url for gif in tweet.gifs]
+            collage = self._cfg["collage_enabled"] and total_media > 1
 
         translation = None
         translation_warning = ""
@@ -368,28 +423,6 @@ class XTweetPlugin(Star):
                 logger.exception("x_tweet: unexpected translation failure")
                 translation_warning = "⚠️ 自动翻译失败，已显示原文。"
 
-        threshold = self._cfg["max_images_before_ask"]
-        if needs_confirmation(len(tweet.photos), threshold):
-            self._pending[key] = _PendingImages(tweet, time.monotonic())
-            caption = format_tweet_text(
-                tweet,
-                include_quote=self._cfg["include_quote"],
-                include_source_link=self._cfg["include_source_link"],
-                include_stats=self._cfg["include_stats"],
-                include_time=self._cfg["include_time"],
-                timezone_name=self._cfg["timezone"],
-                translation=translation,
-                translation_warning=translation_warning,
-            )
-            prompt = (
-                f"{caption}\n\n"
-                f"🖼 这条推文有 {len(tweet.photos)} 张图片（超过 {threshold} 张）。\n"
-                "是否全部发送？回复「是」发送全部，回复「否」不发送图片。"
-            ).strip()
-            yield event.plain_result(prompt)
-            self._stop(event)
-            return
-
         try:
             result = await self._render(
                 event,
@@ -397,6 +430,9 @@ class XTweetPlugin(Star):
                 include_text=True,
                 translation=translation,
                 translation_warning=translation_warning,
+                photo_urls=photo_urls,
+                gif_urls=gif_urls,
+                collage=collage,
             )
         except Exception:
             logger.exception("x_tweet: render failed for %s", tweet_id)
@@ -442,6 +478,9 @@ class XTweetPlugin(Star):
         include_text: bool,
         translation: str | None = None,
         translation_warning: str = "",
+        photo_urls: list[str] | None = None,
+        gif_urls: list[str] | None = None,
+        collage: bool = False,
     ) -> Any:
         parts: list[Any] = []
         caption = ""
@@ -460,34 +499,59 @@ class XTweetPlugin(Star):
                 parts.append(Plain(caption))
 
         client = await self._ensure_client()
-        photos, errors = await client.download_photos(tweet.photos)
-        clips, clip_errors = await client.download_clips(
-            [gif.url for gif in tweet.gifs]
+        photo_list = list(photo_urls) if photo_urls is not None else list(tweet.photos)
+        gif_url_list = (
+            list(gif_urls)
+            if gif_urls is not None
+            else [gif.url for gif in tweet.gifs]
         )
+        photos, errors = await client.download_photos(photo_list)
+        clips, clip_errors = await client.download_clips(gif_url_list)
         errors.extend(clip_errors)
         clip_info = {gif.url: gif for gif in tweet.gifs}
 
         gif_outputs: list[tuple[str, bytes]] = []
         video_clips: list[Any] = []
         gif_warning = ""
-        for clip in clips:
-            try:
-                gif_path = await self._convert_clip(event, clip)
-                with open(gif_path, "rb") as handle:
-                    gif_outputs.append((gif_path, handle.read()))
-            except GifConversionError as exc:
-                logger.warning("x_tweet: GIF conversion failed: %s", exc)
-                if self._cfg["gif_fallback_video"]:
-                    video_clips.append(clip)
-                    gif_warning = "⚠️ GIF 转换失败，已改为发送视频。"
-                else:
-                    errors.append(f"{clip.source_url}: {exc}")
+        gif_thumbnails: list[bytes] = []
+        multi_gif_collage = False
+        if len(clips) > 1 and self._cfg["collage_enabled"]:
+            max_gifs = self._cfg["collage_max_images"]
+            selected_clips = clips[:max_gifs]
+            if len(clips) > max_gifs:
+                gif_warning = f"⚠️ GIF 超过 {max_gifs} 个，仅使用前 {max_gifs} 个缩略图。"
+            for clip in selected_clips:
+                try:
+                    gif_thumbnails.append(await self._gif_thumbnail(event, clip))
+                except GifConversionError as exc:
+                    logger.warning("x_tweet: GIF first-frame extraction failed: %s", exc)
+                    gif_thumbnails = []
+                    break
+            multi_gif_collage = len(gif_thumbnails) > 1
+
+        if not multi_gif_collage:
+            for clip in clips:
+                try:
+                    gif_path = await self._convert_clip(event, clip)
+                    with open(gif_path, "rb") as handle:
+                        gif_outputs.append((gif_path, handle.read()))
+                except GifConversionError as exc:
+                    logger.warning("x_tweet: GIF conversion failed: %s", exc)
+                    if self._cfg["gif_fallback_video"]:
+                        video_clips.append(clip)
+                        gif_warning = "⚠️ GIF 转换失败，已改为发送视频。"
+                    else:
+                        errors.append(f"{clip.source_url}: {exc}")
 
         moderation_items = list(photos)
-        for _, gif_bytes in gif_outputs:
-            moderation_items.append(
-                DownloadedPhoto(data=gif_bytes, extension=".gif")
-            )
+        if multi_gif_collage:
+            for frame in gif_thumbnails:
+                moderation_items.append(DownloadedPhoto(data=frame, extension=".jpg"))
+        else:
+            for _, gif_bytes in gif_outputs:
+                moderation_items.append(
+                    DownloadedPhoto(data=gif_bytes, extension=".gif")
+                )
         if self._cfg["nsfw_enabled"] and video_clips:
             for clip in video_clips:
                 info = clip_info.get(clip.source_url)
@@ -522,12 +586,74 @@ class XTweetPlugin(Star):
                     )
                 moderation_warning = "⚠️ 鉴黄服务不可用，本次图片未完成安全检查。"
 
-        for photo in photos:
+        send_photos = photos
+        collage_warning = ""
+        if collage and len(photos) > 1:
+            max_pictures = self._cfg["collage_max_images"]
+            subset = photos[:max_pictures]
+            if len(photos) > max_pictures:
+                collage_warning = (
+                    f"⚠️ 图片超过 {max_pictures} 张，仅使用前 {max_pictures} 张拼图。"
+                )
+            try:
+                collage_bytes = await asyncio.to_thread(
+                    make_collage,
+                    [photo.data for photo in subset],
+                    cell_size=self._cfg["collage_cell_size"],
+                    gap=self._cfg["collage_gap"],
+                    fit=self._cfg["collage_fit"],
+                    background=self._cfg["collage_bg"],
+                )
+                collage_photo = DownloadedPhoto(
+                    data=collage_bytes, extension=".jpg", source_url="collage"
+                )
+                component = self._image_component(event, collage_photo)
+                if component is None:
+                    raise CollageError("无法创建拼图组件")
+                parts.append(component)
+                send_photos = []
+            except CollageError as exc:
+                logger.warning("x_tweet: collage failed: %s", exc)
+                collage_warning = "⚠️ 拼图失败，已改为分别发送。"
+                send_photos = subset
+
+        for photo in send_photos:
             component = self._image_component(event, photo)
             if component is not None:
                 parts.append(component)
             else:
                 errors.append(photo.source_url or "image")
+
+        if multi_gif_collage and len(gif_thumbnails) > 1:
+            try:
+                collage_bytes = await asyncio.to_thread(
+                    make_collage,
+                    gif_thumbnails,
+                    cell_size=self._cfg["collage_cell_size"],
+                    gap=self._cfg["collage_gap"],
+                    fit=self._cfg["collage_fit"],
+                    background=self._cfg["collage_bg"],
+                    badges=["GIF"] * len(gif_thumbnails),
+                )
+                collage_photo = DownloadedPhoto(
+                    data=collage_bytes, extension=".jpg", source_url="gif-collage"
+                )
+                component = self._image_component(event, collage_photo)
+                if component is None:
+                    raise CollageError("无法创建 GIF 缩略图组件")
+                parts.append(component)
+            except CollageError as exc:
+                logger.warning("x_tweet: GIF thumbnail collage failed: %s", exc)
+                gif_warning = "⚠️ GIF 缩略图拼图失败，已分别发送缩略图。"
+                for frame in gif_thumbnails:
+                    component = self._image_component(
+                        event,
+                        DownloadedPhoto(data=frame, extension=".jpg", source_url="gif"),
+                    )
+                    if component is not None:
+                        parts.append(component)
+                    else:
+                        errors.append("GIF thumbnail")
 
         for gif_path, gif_bytes in gif_outputs:
             component = self._gif_component(event, gif_path, gif_bytes)
@@ -543,7 +669,9 @@ class XTweetPlugin(Star):
             else:
                 errors.append(clip.source_url or "video")
 
-        has_media = bool(photos or gif_outputs or video_clips)
+        has_media = bool(
+            photos or gif_outputs or video_clips or multi_gif_collage
+        )
         if errors:
             if has_media:
                 parts.append(Plain(f"⚠️ {len(errors)} 个媒体下载失败。"))
@@ -551,6 +679,8 @@ class XTweetPlugin(Star):
                 parts.append(Plain("❌ 图片下载失败，请检查插件代理设置。"))
         if gif_warning:
             parts.append(Plain(gif_warning))
+        if collage_warning:
+            parts.append(Plain(collage_warning))
         if moderation_warning:
             parts.append(Plain(moderation_warning))
 
@@ -565,6 +695,29 @@ class XTweetPlugin(Star):
             parts.append(Plain(caption))
         parts.append(Plain(message))
         return event.chain_result(parts)
+
+    async def _gif_thumbnail(self, event: AstrMessageEvent, clip: Any) -> bytes:
+        source_path = self._write_temp(event, clip.data, clip.extension)
+        fd, output_path = tempfile.mkstemp(
+            prefix="astrbot_x_tweet_frame_", suffix=".jpg"
+        )
+        os.close(fd)
+        try:
+            await extract_first_frame(
+                source_path,
+                output_path,
+                width=self._cfg["collage_cell_size"],
+                ffmpeg_path=self._cfg["gif_ffmpeg_path"],
+            )
+            with open(output_path, "rb") as handle:
+                return handle.read()
+        except Exception as exc:
+            if isinstance(exc, GifConversionError):
+                raise
+            raise GifConversionError(str(exc)) from exc
+        finally:
+            self._remove_temp(event, source_path)
+            self._remove_temp(event, output_path)
 
     async def _convert_clip(self, event: AstrMessageEvent, clip: Any) -> str:
         source_path = self._write_temp(event, clip.data, clip.extension)
